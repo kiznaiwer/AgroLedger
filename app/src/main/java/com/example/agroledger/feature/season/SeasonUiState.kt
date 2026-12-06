@@ -11,6 +11,7 @@ data class SeasonUiState(
     val form: SeasonFormState? = null,
     val isWriting: Boolean = false,
     val mutationError: SeasonMutationError? = null,
+    val selectedSeasonId: UUID? = null,
 )
 
 sealed interface SeasonListState {

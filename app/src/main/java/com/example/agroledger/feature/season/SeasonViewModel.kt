@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.agroledger.domain.repository.SeasonMutationFailure
 import com.example.agroledger.domain.repository.SeasonMutationResult
 import com.example.agroledger.domain.repository.SeasonRepository
+import com.example.agroledger.domain.repository.SelectedSeasonStore
 import com.example.agroledger.domain.validation.SeasonField
 import com.example.agroledger.domain.validation.SeasonValidationResult
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -17,12 +18,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 @HiltViewModel
 class SeasonViewModel @Inject constructor(
     private val repository: SeasonRepository,
+    private val selectedSeasonStore: SelectedSeasonStore,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(SeasonUiState())
     val uiState: StateFlow<SeasonUiState> = _uiState.asStateFlow()
@@ -39,6 +42,7 @@ class SeasonViewModel @Inject constructor(
             SeasonAction.RetryLoad -> {
                 if (_uiState.value.list == SeasonListState.Error) observeSeasons()
             }
+            is SeasonAction.SelectSeason -> selectSeason(action.id)
             SeasonAction.OpenCreate -> openCreateForm()
             is SeasonAction.OpenEdit -> openEditForm(action.id)
             SeasonAction.CancelForm -> openForm(null)
@@ -64,20 +68,32 @@ class SeasonViewModel @Inject constructor(
         _uiState.update { it.copy(list = SeasonListState.Loading) }
         viewModelScope.launch {
             try {
-                repository.observeSeasons().collect { seasons ->
-                    val list = if (seasons.isEmpty()) {
-                        SeasonListState.Empty
-                    } else {
-                        SeasonListState.Content(Collections.unmodifiableList(seasons.toList()))
+                repository.observeSeasons()
+                    .combine(selectedSeasonStore.selectedSeasonId) { seasons, storedId ->
+                        val list = if (seasons.isEmpty()) {
+                            SeasonListState.Empty
+                        } else {
+                            SeasonListState.Content(Collections.unmodifiableList(seasons.toList()))
+                        }
+                        val selectedId = storedId?.takeIf { id -> seasons.any { it.id == id } }
+                        list to selectedId
                     }
-                    _uiState.update { it.copy(list = list) }
-                }
+                    .collect { (list, selectedId) ->
+                        _uiState.update { it.copy(list = list, selectedSeasonId = selectedId) }
+                    }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                _uiState.update { it.copy(list = SeasonListState.Error) }
+                _uiState.update { it.copy(list = SeasonListState.Error, selectedSeasonId = null) }
             }
         }
+    }
+
+    private fun selectSeason(id: UUID) {
+        val list = _uiState.value.list as? SeasonListState.Content ?: return
+        if (list.seasons.none { it.id == id }) return
+
+        performWrite { selectedSeasonStore.selectSeason(id) }
     }
 
     private fun openCreateForm() {
@@ -145,35 +161,39 @@ class SeasonViewModel @Inject constructor(
 
     private fun writeSeason(
         formSubmission: Boolean = false,
-        write: suspend () -> SeasonMutationResult,
-    ) {
+        mutation: suspend () -> SeasonMutationResult,
+    ) = performWrite {
+        val result = mutation()
+        _uiState.update { state ->
+            when (result) {
+                is SeasonMutationResult.Success -> {
+                    if (formSubmission) state.copy(form = null) else state
+                }
+                is SeasonMutationResult.Failure -> state.copy(
+                    mutationError = SeasonMutationError.Rejected(result.reason),
+                )
+                is SeasonMutationResult.Invalid -> {
+                    if (formSubmission) {
+                        val validation = SeasonValidationResult(result.errors)
+                        state.copy(
+                            form = state.form?.copy(
+                                nameError = validation.errorFor(SeasonField.NAME),
+                                endDateError = validation.errorFor(SeasonField.DATE_RANGE),
+                            ),
+                        )
+                    } else {
+                        state.copy(mutationError = SeasonMutationError.InvalidData)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun performWrite(write: suspend () -> Unit) {
         _uiState.update { it.copy(isWriting = true, mutationError = null) }
         viewModelScope.launch {
             try {
-                val result = write()
-                _uiState.update { state ->
-                    when (result) {
-                        is SeasonMutationResult.Success -> {
-                            if (formSubmission) state.copy(form = null) else state
-                        }
-                        is SeasonMutationResult.Failure -> state.copy(
-                            mutationError = SeasonMutationError.Rejected(result.reason),
-                        )
-                        is SeasonMutationResult.Invalid -> {
-                            if (formSubmission) {
-                                val validation = SeasonValidationResult(result.errors)
-                                state.copy(
-                                    form = state.form?.copy(
-                                        nameError = validation.errorFor(SeasonField.NAME),
-                                        endDateError = validation.errorFor(SeasonField.DATE_RANGE),
-                                    ),
-                                )
-                            } else {
-                                state.copy(mutationError = SeasonMutationError.InvalidData)
-                            }
-                        }
-                    }
-                }
+                write()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

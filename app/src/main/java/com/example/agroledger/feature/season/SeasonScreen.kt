@@ -70,6 +70,14 @@ fun SeasonScreen(
                 }
             }
 
+            if (canCreate && state.selectedSeasonId == null) {
+                Text(
+                    text = stringResource(R.string.season_no_selection),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+
             if (state.form == null) {
                 state.mutationError?.let {
                     SeasonErrorText(
@@ -100,7 +108,9 @@ fun SeasonScreen(
                     items(list.seasons, key = { it.id.toString() }) { season ->
                         SeasonListItem(
                             season = season,
+                            selected = state.selectedSeasonId == season.id,
                             actionsEnabled = !state.isWriting,
+                            onSelect = { onAction(SeasonAction.SelectSeason(season.id)) },
                             onEdit = { onAction(SeasonAction.OpenEdit(season.id)) },
                             onComplete = {
                                 pendingChange = PendingSeasonChange(season.id, season.name, SeasonChange.COMPLETE)
@@ -225,7 +235,10 @@ private fun SeasonListPreview() {
         ),
     )
     AgroLedgerTheme(dynamicColor = false) {
-        SeasonScreen(state = SeasonUiState(list = SeasonListState.Content(seasons)), onAction = {})
+        SeasonScreen(
+            state = SeasonUiState(list = SeasonListState.Content(seasons), selectedSeasonId = seasons.first().id),
+            onAction = {},
+        )
     }
 }
 

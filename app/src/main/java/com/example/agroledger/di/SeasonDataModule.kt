@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import com.example.agroledger.data.local.AgroLedgerDatabase
 import com.example.agroledger.data.repository.SeasonRepositoryImpl
+import com.example.agroledger.data.settings.DataStoreSelectedSeasonStore
 import com.example.agroledger.domain.repository.SeasonRepository
+import com.example.agroledger.domain.repository.SelectedSeasonStore
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -18,6 +20,10 @@ import javax.inject.Singleton
 abstract class SeasonDataModule {
     @Binds
     abstract fun bindSeasonRepository(implementation: SeasonRepositoryImpl): SeasonRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindSelectedSeasonStore(implementation: DataStoreSelectedSeasonStore): SelectedSeasonStore
 
     companion object {
         @Provides

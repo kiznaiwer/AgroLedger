@@ -2,6 +2,9 @@
     <string name="app_name">AgroLedger</string>
 
     <string name="season_title">Сезоны</string>
+    <string name="season_select">Выбрать сезон</string>
+    <string name="season_selected">Выбранный сезон</string>
+    <string name="season_no_selection">Сезон не выбран</string>
     <string name="season_create">Создать сезон</string>
     <string name="season_edit">Редактировать</string>
     <string name="season_edit_title">Редактирование сезона</string>

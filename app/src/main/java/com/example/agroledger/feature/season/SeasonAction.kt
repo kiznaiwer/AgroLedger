@@ -5,6 +5,7 @@ import java.util.UUID
 
 sealed interface SeasonAction {
     data object RetryLoad : SeasonAction
+    data class SelectSeason(val id: UUID) : SeasonAction
     data object OpenCreate : SeasonAction
     data class OpenEdit(val id: UUID) : SeasonAction
     data object CancelForm : SeasonAction

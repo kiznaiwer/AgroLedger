@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -25,13 +26,20 @@ import java.util.Locale
 @Composable
 internal fun SeasonListItem(
     season: Season,
+    selected: Boolean,
     actionsEnabled: Boolean,
+    onSelect: () -> Unit,
     onEdit: () -> Unit,
     onComplete: () -> Unit,
     onArchive: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Card(modifier = modifier.fillMaxWidth()) {
+    val colors = if (selected) {
+        CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+    } else {
+        CardDefaults.cardColors()
+    }
+    Card(modifier = modifier.fillMaxWidth(), colors = colors) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -52,7 +60,19 @@ internal fun SeasonListItem(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            if (selected) {
+                Text(
+                    text = stringResource(R.string.season_selected),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!selected) {
+                    TextButton(onClick = onSelect, enabled = actionsEnabled) {
+                        Text(stringResource(R.string.season_select))
+                    }
+                }
                 TextButton(onClick = onEdit, enabled = actionsEnabled) {
                     Text(stringResource(R.string.season_edit))
                 }
