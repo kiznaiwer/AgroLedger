@@ -1,3 +1,50 @@
 <resources>
     <string name="app_name">AgroLedger</string>
+
+    <string name="season_title">Сезоны</string>
+    <string name="season_create">Создать сезон</string>
+    <string name="season_edit">Редактировать</string>
+    <string name="season_edit_title">Редактирование сезона</string>
+    <string name="season_complete">Завершить</string>
+    <string name="season_archive">Архивировать</string>
+    <string name="season_cancel">Отмена</string>
+    <string name="season_save">Сохранить</string>
+    <string name="season_saving">Сохранение…</string>
+    <string name="season_retry">Повторить</string>
+
+    <string name="season_loading">Загрузка сезонов…</string>
+    <string name="season_empty">Сезонов пока нет</string>
+    <string name="season_load_error">Не удалось загрузить сезоны</string>
+    <string name="season_status_active">Активный</string>
+    <string name="season_status_completed">Завершённый</string>
+    <string name="season_status_archived">Архивный</string>
+    <string name="season_date_from">С %1$s</string>
+    <string name="season_date_range">%1$s — %2$s</string>
+
+    <string name="season_name">Название</string>
+    <string name="season_start_date">Дата начала</string>
+    <string name="season_end_date">Дата окончания (необязательно)</string>
+    <string name="season_end_date_picker">Дата окончания</string>
+    <string name="season_description">Описание (необязательно)</string>
+    <string name="season_date_unset">Не указана</string>
+    <string name="season_date_field_value">%1$s: %2$s</string>
+    <string name="season_clear_end_date">Очистить дату окончания</string>
+    <string name="season_choose_date">Выбрать</string>
+
+    <string name="season_complete_title">Завершить сезон?</string>
+    <string name="season_complete_confirm">Сезон «%1$s» перейдёт в статус «Завершённый».</string>
+    <string name="season_archive_title">Архивировать сезон?</string>
+    <string name="season_archive_confirm">Сезон «%1$s» перейдёт в статус «Архивный».</string>
+
+    <string name="season_error_name_blank">Введите название сезона</string>
+    <string name="season_error_date_range">Дата окончания должна быть не раньше даты начала</string>
+    <string name="season_error_not_found">Сезон не найден</string>
+    <string name="season_error_uuid_conflict">Сезон с таким идентификатором уже существует</string>
+    <string name="season_error_complete">Завершить можно только активный сезон</string>
+    <string name="season_error_archive">Архивировать можно только завершённый сезон</string>
+    <string name="season_error_invalid_data">Проверьте данные сезона</string>
+    <string name="season_error_unexpected">Не удалось сохранить изменения. Повторите попытку.</string>
+
+    <string name="season_preview_current">Сезон 2026</string>
+    <string name="season_preview_previous">Сезон 2025</string>
 </resources>
