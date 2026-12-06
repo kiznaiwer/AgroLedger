@@ -1,0 +1,43 @@
+package com.example.agroledger.feature.season
+
+import com.example.agroledger.domain.model.Season
+import com.example.agroledger.domain.repository.SeasonMutationFailure
+import com.example.agroledger.domain.validation.SeasonFieldError
+import java.time.LocalDate
+import java.util.UUID
+
+data class SeasonUiState(
+    val list: SeasonListState = SeasonListState.Loading,
+    val form: SeasonFormState? = null,
+    val isWriting: Boolean = false,
+    val mutationError: SeasonMutationError? = null,
+)
+
+sealed interface SeasonListState {
+    data object Loading : SeasonListState
+    data object Empty : SeasonListState
+    data class Content(val seasons: List<Season>) : SeasonListState
+    data object Error : SeasonListState
+}
+
+enum class SeasonFormMode {
+    CREATE,
+    EDIT,
+}
+
+data class SeasonFormState(
+    val id: UUID,
+    val mode: SeasonFormMode,
+    val startDate: LocalDate,
+    val name: String = "",
+    val endDate: LocalDate? = null,
+    val description: String? = null,
+    val nameError: SeasonFieldError? = null,
+    val endDateError: SeasonFieldError? = null,
+)
+
+sealed interface SeasonMutationError {
+    data class Rejected(val reason: SeasonMutationFailure) : SeasonMutationError
+    data object InvalidData : SeasonMutationError
+    data object Unexpected : SeasonMutationError
+}
