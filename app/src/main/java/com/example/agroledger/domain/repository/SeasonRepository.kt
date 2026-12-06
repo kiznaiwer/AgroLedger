@@ -9,6 +9,7 @@ import java.time.LocalDate
 
 enum class SeasonMutationFailure {
     NOT_FOUND,
+    UUID_CONFLICT,
     ONLY_ACTIVE_SEASON_CAN_BE_COMPLETED,
     ONLY_COMPLETED_SEASON_CAN_BE_ARCHIVED,
 }
