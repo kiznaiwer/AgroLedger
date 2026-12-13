@@ -71,11 +71,27 @@ fun SeasonScreen(
             }
 
             if (canCreate && state.selectedSeasonId == null) {
-                Text(
-                    text = stringResource(R.string.season_no_selection),
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
+                when (state.selectionLoad) {
+                    SelectionLoad.LOADING -> Unit
+                    SelectionLoad.READY -> Text(
+                        text = stringResource(R.string.season_no_selection),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                    SelectionLoad.ERROR -> {
+                        SeasonErrorText(
+                            messageRes = R.string.season_selection_load_error,
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                        TextButton(
+                            onClick = { onAction(SeasonAction.RetrySelection) },
+                            enabled = !state.isWriting,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                            Text(stringResource(R.string.season_retry))
+                        }
+                    }
+                }
             }
 
             if (state.form == null) {

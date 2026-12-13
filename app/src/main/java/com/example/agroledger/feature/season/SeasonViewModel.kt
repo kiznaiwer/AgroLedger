@@ -1,6 +1,7 @@
 package com.example.agroledger.feature.season
 
 import androidx.annotation.MainThread
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.agroledger.domain.repository.SeasonMutationFailure
@@ -18,20 +19,28 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+private const val FORM_KEY = "season_form"
+// Keep the saved instance state small even when a large description is pasted.
+private const val MAX_SAVED_FORM_CHARS = 32_768
 
 @HiltViewModel
 class SeasonViewModel @Inject constructor(
     private val repository: SeasonRepository,
     private val selectedSeasonStore: SelectedSeasonStore,
+    private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(SeasonUiState())
+    private val _uiState = MutableStateFlow(SeasonUiState(form = savedStateHandle[FORM_KEY]))
     val uiState: StateFlow<SeasonUiState> = _uiState.asStateFlow()
+
+    // Room and preferences can emit in either order. Only expose IDs present in the list.
+    private var storedSeasonId: UUID? = null
 
     init {
         observeSeasons()
+        observeSelection()
     }
 
     @MainThread
@@ -42,10 +51,13 @@ class SeasonViewModel @Inject constructor(
             SeasonAction.RetryLoad -> {
                 if (_uiState.value.list == SeasonListState.Error) observeSeasons()
             }
+            SeasonAction.RetrySelection -> {
+                if (_uiState.value.selectionLoad == SelectionLoad.ERROR) observeSelection()
+            }
             is SeasonAction.SelectSeason -> selectSeason(action.id)
             SeasonAction.OpenCreate -> openCreateForm()
             is SeasonAction.OpenEdit -> openEditForm(action.id)
-            SeasonAction.CancelForm -> openForm(null)
+            SeasonAction.CancelForm -> setForm(null)
             is SeasonAction.ChangeName -> editForm {
                 it.copy(name = action.name, nameError = null)
             }
@@ -68,19 +80,14 @@ class SeasonViewModel @Inject constructor(
         _uiState.update { it.copy(list = SeasonListState.Loading) }
         viewModelScope.launch {
             try {
-                repository.observeSeasons()
-                    .combine(selectedSeasonStore.selectedSeasonId) { seasons, storedId ->
-                        val list = if (seasons.isEmpty()) {
-                            SeasonListState.Empty
-                        } else {
-                            SeasonListState.Content(Collections.unmodifiableList(seasons.toList()))
-                        }
-                        val selectedId = storedId?.takeIf { id -> seasons.any { it.id == id } }
-                        list to selectedId
+                repository.observeSeasons().collect { seasons ->
+                    val list = if (seasons.isEmpty()) {
+                        SeasonListState.Empty
+                    } else {
+                        SeasonListState.Content(Collections.unmodifiableList(seasons.toList()))
                     }
-                    .collect { (list, selectedId) ->
-                        _uiState.update { it.copy(list = list, selectedSeasonId = selectedId) }
-                    }
+                    _uiState.update { it.copy(list = list, selectedSeasonId = list.resolveSelection()) }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -89,16 +96,46 @@ class SeasonViewModel @Inject constructor(
         }
     }
 
+    private fun SeasonListState.resolveSelection(): UUID? {
+        val id = storedSeasonId ?: return null
+        return id.takeIf { this is SeasonListState.Content && seasons.any { it.id == id } }
+    }
+
+    private fun observeSelection() {
+        _uiState.update { it.copy(selectionLoad = SelectionLoad.LOADING) }
+        viewModelScope.launch {
+            try {
+                selectedSeasonStore.selectedSeasonId.collect { id ->
+                    storedSeasonId = id
+                    _uiState.update {
+                        it.copy(
+                            selectedSeasonId = it.list.resolveSelection(),
+                            selectionLoad = SelectionLoad.READY,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                storedSeasonId = null
+                _uiState.update { it.copy(selectedSeasonId = null, selectionLoad = SelectionLoad.ERROR) }
+            }
+        }
+    }
+
     private fun selectSeason(id: UUID) {
         val list = _uiState.value.list as? SeasonListState.Content ?: return
         if (list.seasons.none { it.id == id }) return
 
-        performWrite { selectedSeasonStore.selectSeason(id) }
+        performWrite {
+            selectedSeasonStore.selectSeason(id)
+            if (_uiState.value.selectionLoad == SelectionLoad.ERROR) observeSelection()
+        }
     }
 
     private fun openCreateForm() {
         if (_uiState.value.form != null) return
-        openForm(
+        setForm(
             SeasonFormState(
                 id = UUID.randomUUID(),
                 mode = SeasonFormMode.CREATE,
@@ -122,7 +159,7 @@ class SeasonViewModel @Inject constructor(
             return
         }
 
-        openForm(
+        setForm(
             SeasonFormState(
                 id = season.id,
                 mode = SeasonFormMode.EDIT,
@@ -134,15 +171,16 @@ class SeasonViewModel @Inject constructor(
         )
     }
 
-    private fun openForm(form: SeasonFormState?) {
+    private fun setForm(form: SeasonFormState?) {
+        savedStateHandle[FORM_KEY] = form?.takeIf {
+            it.name.length + it.description.orEmpty().length <= MAX_SAVED_FORM_CHARS
+        }
         _uiState.update { it.copy(form = form, mutationError = null) }
     }
 
     private fun editForm(edit: (SeasonFormState) -> SeasonFormState) {
-        _uiState.update { state ->
-            val form = state.form ?: return@update state
-            state.copy(form = edit(form))
-        }
+        val form = _uiState.value.form ?: return
+        setForm(edit(form))
     }
 
     private fun saveForm() {
@@ -163,27 +201,22 @@ class SeasonViewModel @Inject constructor(
         formSubmission: Boolean = false,
         mutation: suspend () -> SeasonMutationResult,
     ) = performWrite {
-        val result = mutation()
-        _uiState.update { state ->
-            when (result) {
-                is SeasonMutationResult.Success -> {
-                    if (formSubmission) state.copy(form = null) else state
-                }
-                is SeasonMutationResult.Failure -> state.copy(
-                    mutationError = SeasonMutationError.Rejected(result.reason),
-                )
-                is SeasonMutationResult.Invalid -> {
-                    if (formSubmission) {
-                        val validation = SeasonValidationResult(result.errors)
-                        state.copy(
-                            form = state.form?.copy(
-                                nameError = validation.errorFor(SeasonField.NAME),
-                                endDateError = validation.errorFor(SeasonField.DATE_RANGE),
-                            ),
+        when (val result = mutation()) {
+            is SeasonMutationResult.Success -> if (formSubmission) setForm(null)
+            is SeasonMutationResult.Failure -> _uiState.update {
+                it.copy(mutationError = SeasonMutationError.Rejected(result.reason))
+            }
+            is SeasonMutationResult.Invalid -> {
+                if (formSubmission) {
+                    val validation = SeasonValidationResult(result.errors)
+                    editForm {
+                        it.copy(
+                            nameError = validation.errorFor(SeasonField.NAME),
+                            endDateError = validation.errorFor(SeasonField.DATE_RANGE),
                         )
-                    } else {
-                        state.copy(mutationError = SeasonMutationError.InvalidData)
                     }
+                } else {
+                    _uiState.update { it.copy(mutationError = SeasonMutationError.InvalidData) }
                 }
             }
         }

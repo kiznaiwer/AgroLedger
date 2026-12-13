@@ -17,6 +17,7 @@
 
     <string name="season_loading">Загрузка сезонов…</string>
     <string name="season_empty">Сезонов пока нет</string>
+    <string name="season_selection_load_error">Не удалось загрузить выбранный сезон</string>
     <string name="season_load_error">Не удалось загрузить сезоны</string>
     <string name="season_status_active">Активный</string>
     <string name="season_status_completed">Завершённый</string>

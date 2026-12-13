@@ -3,6 +3,7 @@ package com.example.agroledger.feature.season
 import com.example.agroledger.domain.model.Season
 import com.example.agroledger.domain.repository.SeasonMutationFailure
 import com.example.agroledger.domain.validation.SeasonFieldError
+import java.io.Serializable
 import java.time.LocalDate
 import java.util.UUID
 
@@ -12,7 +13,10 @@ data class SeasonUiState(
     val isWriting: Boolean = false,
     val mutationError: SeasonMutationError? = null,
     val selectedSeasonId: UUID? = null,
+    val selectionLoad: SelectionLoad = SelectionLoad.READY,
 )
+
+enum class SelectionLoad { LOADING, READY, ERROR }
 
 sealed interface SeasonListState {
     data object Loading : SeasonListState
@@ -35,7 +39,7 @@ data class SeasonFormState(
     val description: String? = null,
     val nameError: SeasonFieldError? = null,
     val endDateError: SeasonFieldError? = null,
-)
+) : Serializable
 
 sealed interface SeasonMutationError {
     data class Rejected(val reason: SeasonMutationFailure) : SeasonMutationError
