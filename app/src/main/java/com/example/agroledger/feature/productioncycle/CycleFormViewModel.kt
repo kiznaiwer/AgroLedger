@@ -80,6 +80,10 @@ class CycleFormViewModel @Inject constructor(
         if (reading != null) return
         this.mode = mode
         this.key = key
+        if (handle.get<String>("completedCycleRoute") == "$mode/$key") {
+            ui.value = FormState(finished = true)
+            return
+        }
         val restored = handle.get<Draft>("cycle")?.takeIf {
             it.mode == mode && (if (mode == Mode.CREATE) it.season else it.id) == key
         }
@@ -193,6 +197,8 @@ class CycleFormViewModel @Inject constructor(
                 } else cycles.update(d.id, d.season, crop, d.variety, meters, accepted)
                 when (result) {
                     is ProductionResult.Success -> {
+                        // Keep the result in this entry until the back stack actually drops it.
+                        handle["completedCycleRoute"] = "$mode/$key"
                         handle.remove<Draft>("cycle")
                         ui.update { it.copy(finished = true) }
                     }

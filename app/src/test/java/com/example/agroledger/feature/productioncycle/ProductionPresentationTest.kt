@@ -101,7 +101,11 @@ class ProductionPresentationTest {
             sorts.value += added
             return ProductionResult.Success(added)
         }
-        override suspend fun update(id: UUID, name: String) = error("unexpected")
+        override suspend fun update(id: UUID, name: String): ProductionResult<Variety> {
+            val renamed = sorts.value.single { it.id == id }.copy(name = name)
+            sorts.value = sorts.value.map { if (it.id == id) renamed else it }
+            return ProductionResult.Success(renamed)
+        }
     }
 
     @Before fun init() = Dispatchers.setMain(dispatcher)
@@ -311,6 +315,50 @@ class ProductionPresentationTest {
         vm.leave(true)
         assertEquals(added.id, sorts.value.last().cropId)
         assertTrue(writes.isEmpty())
+    }
+
+    @Test fun successfulSaveRestoredBeforePopFinishesWithoutNewDraftOrWrite() = runTest(dispatcher) {
+        for (edit in listOf(false, true)) {
+            val handle = SavedStateHandle()
+            val vm = form(handle, edit)
+            vm.crop(crop.id)
+            vm.area("2,5")
+            val before = writes.size
+            vm.save()
+            runCurrent()
+            assertTrue(vm.state.value.finished)
+            assertFalse(handle.contains("cycle"))
+            assertEquals(before + 1, writes.size)
+
+            val snapshot = handle.keys().associateWith { handle.get<Any?>(it) }
+            val restored = form(SavedStateHandle(snapshot), edit)
+            assertTrue(restored.state.value.finished)
+            assertNull(restored.state.value.draft)
+            restored.retry()
+            restored.save()
+            runCurrent()
+            assertEquals(before + 1, writes.size)
+            assertFalse(form(SavedStateHandle(snapshot), !edit).state.value.finished)
+        }
+    }
+
+    @Test fun renameVarietyPreservesIdentityAndParentAndRefreshesCatalog() = runTest(dispatcher) {
+        val vm = CatalogViewModel(crops, varieties, SavedStateHandle())
+        models += vm
+        vm.load(crop.id)
+        runCurrent()
+        val (id, name) = vm.state.value.data!!.rows.single()
+        vm.editor.open(NameDraft(crop.id, id, editing = true, name = name))
+        vm.editor.change("  Белыи\u0306   ранний  ")
+        vm.editor.save()
+        runCurrent()
+
+        assertEquals(variety.copy(name = "Белый ранний"), sorts.value.single())
+        assertEquals(crop.id, vm.state.value.data!!.parent!!.id)
+        assertEquals(listOf(variety.id to "Белый ранний"), vm.state.value.data!!.rows)
+        assertNull(vm.editor.state.value.draft)
+        assertFalse(vm.editor.state.value.writing)
+        assertNull(vm.editor.state.value.error)
     }
 
     @Test fun directoryErrorsRestorationAndRename() = runTest(dispatcher) {

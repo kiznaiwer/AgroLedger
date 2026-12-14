@@ -1,7 +1,11 @@
 package com.example.agroledger.feature.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
@@ -14,8 +18,10 @@ import com.example.agroledger.R
 import com.example.agroledger.feature.crop.CatalogScreen
 import com.example.agroledger.feature.productioncycle.*
 import com.example.agroledger.feature.season.SeasonScreen
+import com.example.agroledger.feature.season.SeasonUiState
 import com.example.agroledger.feature.season.SeasonViewModel
 import java.util.UUID
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
 @Serializable data object Home : NavKey
@@ -36,9 +42,14 @@ private fun WithId(raw: String, back: () -> Unit, content: @Composable (UUID) ->
 @Composable
 fun AgroLedgerApp() {
     val stack = rememberNavBackStack(Home)
+    var seasonState by remember { mutableStateOf<StateFlow<SeasonUiState>?>(null) }
+
     // An outgoing entry can still receive callbacks during its exit transition.
     fun pop(key: NavKey) {
-        if (stack.size > 1 && stack.last() == key) stack.removeAt(stack.lastIndex)
+        if (stack.size <= 1 || stack.last() != key) return
+        // A gesture may have started before the write or before BackHandler recomposed.
+        if (key == Seasons && seasonState?.value?.isWriting != false) return
+        stack.removeAt(stack.lastIndex)
     }
     fun open(from: NavKey, key: NavKey) {
         if (stack.last() == from && from != key) stack.add(key)
@@ -57,6 +68,10 @@ fun AgroLedgerApp() {
             }
             entry<Seasons> {
                 val vm = hiltViewModel<SeasonViewModel>()
+                DisposableEffect(vm) {
+                    seasonState = vm.uiState
+                    onDispose { if (seasonState === vm.uiState) seasonState = null }
+                }
                 val state by vm.uiState.collectAsStateWithLifecycle()
                 SeasonScreen(state, vm::onAction, onBack = { pop(Seasons) })
             }

@@ -1,5 +1,6 @@
 package com.example.agroledger.feature.season
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -51,6 +52,8 @@ fun SeasonScreen(
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
 ) {
+    // Consume Back before NavDisplay can preview the previous entry during a write.
+    BackHandler(enabled = onBack != null && state.isWriting) {}
     var pendingChange by rememberSaveable { mutableStateOf<PendingSeasonChange?>(null) }
 
     Scaffold(
