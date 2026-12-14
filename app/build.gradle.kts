@@ -61,6 +61,12 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
+    androidTestImplementation(libs.androidx.room.testing)
+    constraints {
+        debugImplementation("org.jetbrains.kotlinx:kotlinx-serialization-core:1.8.1") {
+            because("Room 2.8.4 MigrationTestHelper needs GeneratedSerializer default methods in the tested APK")
+        }
+    }
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
 }
