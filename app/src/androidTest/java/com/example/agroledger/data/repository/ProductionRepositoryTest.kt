@@ -54,6 +54,15 @@ class ProductionRepositoryTest {
     fun close() = db.close()
 
     @Test
+    fun replayAfterSeasonClosureKeepsOriginalMetadata() = runBlocking {
+        val original = cycles.create(id, season, crop, variety, 1525).value()
+        assertTrue(seasons.complete(season) is SeasonMutationResult.Success)
+        assertTrue(seasons.archive(season) is SeasonMutationResult.Success)
+        assertEquals(original, cycles.create(id, season, crop, variety, 1525).value())
+        assertEquals(listOf(original), cycles.observeProductionCycles(season).first())
+    }
+
+    @Test
     fun replayAndConflicts() = runBlocking {
         assertEquals(crops.observeCropById(crop).first(), crops.create(crop, "Лук").value())
         assertEquals(Failure(UUID_CONFLICT), crops.create(crop, "ЛУК"))

@@ -1,0 +1,347 @@
+package com.example.agroledger.feature.productioncycle
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.agroledger.R
+import com.example.agroledger.domain.model.*
+import com.example.agroledger.domain.repository.*
+import com.example.agroledger.domain.validation.*
+import com.example.agroledger.feature.crop.*
+import java.io.IOException
+import java.time.Instant
+import java.time.LocalDate
+import java.util.UUID
+import java.util.UUID.randomUUID
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.*
+import org.junit.*
+import org.junit.Assert.*
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ProductionPresentationTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val models = mutableListOf<ViewModel>()
+    private val time = Instant.EPOCH
+    private val first = Season(randomUUID(), "Весна", LocalDate.now(), null, SeasonStatus.ACTIVE, null, time, time)
+    private val second = first.copy(id = randomUUID(), name = "Осень")
+    private val seasons = MutableStateFlow(Result.success(listOf(first, second)))
+    private val selected = MutableStateFlow(Result.success<UUID?>(null))
+    private val crop = Crop(randomUUID(), "Лук", time, time)
+    private val other = crop.copy(id = randomUUID(), name = "Овёс")
+    private val variety = Variety(randomUUID(), crop.id, "А", time, time)
+    private val row = ProductionCycle(randomUUID(), first.id, crop.id, variety.id, 1525, null, time, time)
+    private val existing = MutableStateFlow(row)
+    private val writes = mutableListOf<Pair<ProductionCycle, Set<SeasonConfirmation>>>()
+    private var answer: suspend () -> ProductionResult<ProductionCycle> = {
+        ProductionResult.Success(writes.last().first)
+    }
+    private val rows = MutableStateFlow(Result.success(listOf(
+        ProductionCycleDetails(row, crop.name, variety.name, first.name, first.status))))
+    private val store = object : SelectedSeasonStore {
+        override val selectedSeasonId = selected.map { it.getOrThrow() }
+        override suspend fun selectSeason(id: UUID) = error("No automatic selection")
+    }
+    private val repository = object : SeasonRepository {
+        override fun observeSeasons() = seasons.map { it.getOrThrow() }
+        override fun observeSeasonById(id: UUID) = observeSeasons().map { list -> list.find { it.id == id } }
+        override suspend fun complete(id: UUID) = error("unexpected")
+        override suspend fun archive(id: UUID) = error("unexpected")
+        override suspend fun create(id: UUID, name: String, startDate: LocalDate, endDate: LocalDate?,
+                                   description: String?) = error("unexpected")
+        override suspend fun update(id: UUID, name: String, startDate: LocalDate, endDate: LocalDate?,
+                                   description: String?) = error("unexpected")
+    }
+    private val cycles = object : ProductionCycleRepository {
+        override fun observeProductionCycles(seasonId: UUID) = observeDetails(seasonId).map { list -> list.map { it.cycle } }
+        override fun observeProductionCycleById(id: UUID) = existing.map { it.takeIf { it.id == id } }
+        override fun observeDetails(seasonId: UUID) = rows.map {
+            it.getOrThrow().filter { item -> item.cycle.seasonId == seasonId }
+        }
+        override fun observeDetailsById(id: UUID) = rows.map { it.getOrThrow().find { item -> item.cycle.id == id } }
+        override suspend fun create(id: UUID, seasonId: UUID, cropId: UUID, varietyId: UUID?,
+                                    areaSquareMeters: Long, confirmations: Set<SeasonConfirmation>): ProductionResult<ProductionCycle> {
+            assertNotEquals(row.id, id)
+            writes += ProductionCycle(id, seasonId, cropId, varietyId, areaSquareMeters, null, time, time) to confirmations
+            return answer()
+        }
+        override suspend fun update(id: UUID, seasonId: UUID, cropId: UUID, varietyId: UUID?,
+                                    areaSquareMeters: Long, confirmations: Set<SeasonConfirmation>): ProductionResult<ProductionCycle> {
+            assertEquals(row.id, id)
+            writes += existing.value.copy(seasonId = seasonId, cropId = cropId, varietyId = varietyId,
+                areaSquareMeters = areaSquareMeters) to confirmations
+            return answer()
+        }
+    }
+    private val names = MutableStateFlow(listOf(crop, other))
+    private val sorts = MutableStateFlow(listOf(variety))
+    private var reject = false
+    private val crops = object : CropRepository {
+        override fun observeCrops() = names
+        override fun observeCropById(id: UUID) = names.map { list -> list.find { it.id == id } }
+        override suspend fun create(id: UUID, name: String): ProductionResult<Crop> {
+            if (reject) throw IOException()
+            if (names.value.any { it.name == name }) return ProductionResult.Failure(ProductionFailure.DUPLICATE_NAME)
+            val added = Crop(id, name, time, time)
+            names.value += added
+            return ProductionResult.Success(added)
+        }
+        override suspend fun update(id: UUID, name: String): ProductionResult<Crop> {
+            val changed = names.value.single { it.id == id }.copy(name = name)
+            names.value = names.value.map { if (it.id == id) changed else it }
+            return ProductionResult.Success(changed)
+        }
+    }
+    private val varieties = object : VarietyRepository {
+        override fun observeVarieties(cropId: UUID) = sorts.map { list -> list.filter { it.cropId == cropId } }
+        override fun observeVarietyById(id: UUID) = sorts.map { list -> list.find { it.id == id } }
+        override suspend fun create(id: UUID, cropId: UUID, name: String): ProductionResult<Variety> {
+            val added = Variety(id, cropId, name, time, time)
+            sorts.value += added
+            return ProductionResult.Success(added)
+        }
+        override suspend fun update(id: UUID, name: String) = error("unexpected")
+    }
+
+    @Before fun init() = Dispatchers.setMain(dispatcher)
+    @After fun reset() {
+        models.forEach { it.viewModelScope.cancel() }
+        Dispatchers.resetMain()
+    }
+
+    private fun form(handle: SavedStateHandle = SavedStateHandle(), edit: Boolean = false) =
+        CycleFormViewModel(cycles, repository, crops, varieties, handle).also {
+            models += it
+            if (edit) it.start(Mode.EDIT, row.id) else it.start(Mode.CREATE, first.id)
+            dispatcher.scheduler.runCurrent()
+        }
+
+    @Test fun overviewNeverSelectsOrMixesSeasons() = runTest(dispatcher) {
+        seasons.value = Result.success(emptyList())
+        val vm = OverviewViewModel(repository, store, cycles)
+        models += vm
+        runCurrent()
+        assertTrue(vm.state.value.seasons.data!!.isEmpty())
+        seasons.value = Result.success(listOf(first, second))
+        runCurrent()
+        assertNull(vm.state.value.selection.data)
+        selected.value = Result.success(randomUUID())
+        runCurrent()
+        assertNull(vm.state.value.season)
+        assertNotNull(vm.state.value.selection.data)
+        selected.value = Result.success(first.id)
+        runCurrent()
+        assertEquals(row, vm.state.value.positions.data!!.single().cycle)
+        val item = rows.value.getOrThrow().first()
+        rows.value = Result.success(List(2) { item.copy(cycle = row.copy(id = randomUUID(), areaSquareMeters = Long.MAX_VALUE)) })
+        runCurrent()
+        assertEquals("18446744073709551614", vm.state.value.total.toString())
+        selected.value = Result.success(second.id)
+        runCurrent()
+        assertEquals(second, vm.state.value.season)
+        assertTrue(vm.state.value.positions.data!!.isEmpty())
+        assertEquals(1, rows.subscriptionCount.value)
+    }
+
+    @Test fun retryEachSourceWithoutDuplicateCollectors() = runTest(dispatcher) {
+        val vm = OverviewViewModel(repository, store, cycles)
+        models += vm
+        selected.value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(vm.state.value.selection.failed)
+        selected.value = Result.success(first.id)
+        seasons.value = Result.failure(IOException())
+        vm.retry()
+        runCurrent()
+        assertTrue(vm.state.value.seasons.failed)
+        seasons.value = Result.success(listOf(first))
+        rows.value = Result.failure(IOException())
+        vm.retry()
+        runCurrent()
+        assertTrue(vm.state.value.positions.failed)
+        rows.value = Result.success(emptyList())
+        vm.retry()
+        runCurrent()
+        assertEquals(emptyList<ProductionCycleDetails>(), vm.state.value.positions.data)
+        assertEquals(1, selected.subscriptionCount.value)
+        assertEquals(1, seasons.subscriptionCount.value)
+    }
+
+    @Test fun unitsValidationAndFixedSeason() = runTest(dispatcher) {
+        val vm = form()
+        vm.crop(crop.id)
+        vm.season(second.id)
+        selected.value = Result.success(second.id)
+        for ((input, error) in listOf("" to AreaError.EMPTY, "-1" to AreaError.NEGATIVE,
+            "1," to AreaError.FORMAT, "1.001" to AreaError.PRECISION, "9".repeat(25) to AreaError.OVERFLOW)) {
+            vm.area(input)
+            vm.save()
+            assertEquals(error, vm.state.value.areaError)
+        }
+        vm.unit(AreaUnit.HECTARE)
+        assertEquals(AreaUnit.ARE, vm.state.value.draft!!.unit)
+        vm.area("15,25")
+        vm.unit(AreaUnit.SQUARE_METER)
+        assertEquals("1525", vm.state.value.draft!!.area)
+        vm.unit(AreaUnit.HECTARE)
+        assertEquals("0.1525", vm.state.value.draft!!.area)
+        vm.save()
+        vm.save()
+        runCurrent()
+        assertEquals(1525L, writes.single().first.areaSquareMeters)
+        assertEquals(first.id, writes.single().first.seasonId)
+        assertTrue(vm.state.value.finished)
+    }
+
+    @Test fun editSurvivesEmissionsAndResetsVariety() = runTest(dispatcher) {
+        val vm = form(edit = true)
+        vm.area("0")
+        existing.value = row.copy(areaSquareMeters = 35)
+        runCurrent()
+        assertEquals("0", vm.state.value.draft!!.area)
+        vm.crop(other.id)
+        assertNull(vm.state.value.draft!!.variety)
+        assertNull(vm.state.value.varieties.data)
+        vm.crop(crop.id)
+        runCurrent()
+        assertNull(vm.state.value.draft!!.variety)
+        vm.save()
+        runCurrent()
+        assertEquals(row.id, writes.single().first.id)
+        assertEquals(0L, writes.single().first.areaSquareMeters)
+    }
+
+    @Test fun lockedHarvestOnlyAllowsArea() = runTest(dispatcher) {
+        existing.value = row.copy(harvestCompletedOn = LocalDate.now())
+        val vm = form(edit = true)
+        vm.season(second.id)
+        vm.crop(other.id)
+        vm.variety(null)
+        vm.area("1")
+        vm.save()
+        runCurrent()
+        assertEquals(existing.value.copy(areaSquareMeters = 100), writes.single().first)
+    }
+
+    @Test fun failedCreateRestoresIdAndCancellationUnlocks() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val vm = form(handle)
+        vm.crop(crop.id)
+        vm.area("2,1")
+        answer = { throw IOException() }
+        vm.save()
+        runCurrent()
+        assertNotNull(vm.state.value.error)
+        val restored = form(handle)
+        assertEquals(vm.state.value.draft, restored.state.value.draft)
+        assertEquals(1, writes.size)
+        answer = { throw CancellationException() }
+        restored.save()
+        runCurrent()
+        assertFalse(restored.state.value.writing)
+        assertEquals(writes.first(), writes.last())
+        restored.leave()
+        assertTrue(restored.state.value.discard)
+        restored.leave(true)
+        assertFalse(handle.contains("cycle"))
+    }
+
+    @Test fun movingBetweenClosedSeasonsRechecksStatus() = runTest(dispatcher) {
+        val vm = form(edit = true)
+        val source = SeasonConfirmation(first.id, SeasonStatus.COMPLETED)
+        val target = SeasonConfirmation(second.id, SeasonStatus.COMPLETED)
+        val archived = target.copy(status = SeasonStatus.ARCHIVED)
+        vm.season(second.id)
+        answer = { ProductionResult.ConfirmationRequired(setOf(source, target)) }
+        vm.save()
+        runCurrent()
+        answer = { ProductionResult.ConfirmationRequired(setOf(archived)) }
+        vm.save(true)
+        runCurrent()
+        assertEquals(setOf(source, target), writes.last().second)
+        assertEquals(setOf(archived), vm.state.value.pending!!.missing)
+        answer = { ProductionResult.Success(writes.last().first) }
+        vm.save(true)
+        runCurrent()
+        assertEquals(setOf(source, archived), writes.last().second)
+        assertEquals(1, writes.map { it.first }.distinct().size)
+        assertTrue(vm.state.value.finished)
+    }
+
+    @Test fun cancellationChangesAndRestorationInvalidatePermission() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val vm = form(handle)
+        vm.crop(crop.id)
+        vm.area("0")
+        answer = { ProductionResult.ConfirmationRequired(setOf(SeasonConfirmation(first.id, SeasonStatus.ARCHIVED))) }
+        vm.save()
+        runCurrent()
+        vm.cancelConfirmation()
+        vm.save(true)
+        runCurrent()
+        assertEquals(1, writes.size)
+        vm.save()
+        runCurrent()
+        vm.area("1")
+        assertNull(vm.state.value.pending)
+        vm.save()
+        runCurrent()
+        val restored = form(handle)
+        assertNull(restored.state.value.pending)
+        assertEquals(3, writes.size)
+        assertTrue(writes.all { it.second.isEmpty() })
+        assertNull(form(handle, edit = true).state.value.draft?.takeIf { it.mode == Mode.CREATE })
+    }
+
+    @Test fun inlineCatalogUsesCreatedIdsAndKeepsNamesOnCancel() = runTest(dispatcher) {
+        val vm = form()
+        vm.addName(null)
+        vm.editor.change("  Мята   полевая ")
+        vm.editor.save()
+        runCurrent()
+        val added = names.value.last()
+        assertEquals("Мята полевая", added.name)
+        assertEquals(added.id, vm.state.value.draft!!.crop)
+        vm.addName(added.id)
+        vm.editor.change("Б")
+        vm.editor.save()
+        runCurrent()
+        assertEquals(sorts.value.last().id, vm.state.value.draft!!.variety)
+        vm.leave(true)
+        assertEquals(added.id, sorts.value.last().cropId)
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun directoryErrorsRestorationAndRename() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        fun editor() = CatalogViewModel(crops, varieties, handle).also {
+            models += it
+            it.load(null)
+        }.editor
+        val e = editor()
+        e.open(NameDraft(null))
+        e.save()
+        assertEquals(R.string.blank_name, e.state.value.error)
+        e.change(crop.name)
+        e.save()
+        runCurrent()
+        assertEquals(R.string.duplicate_name, e.state.value.error)
+        e.change("Рис")
+        reject = true
+        e.save()
+        runCurrent()
+        val restored = editor()
+        assertEquals(e.state.value.draft, restored.state.value.draft)
+        val id = restored.state.value.draft!!.id
+        reject = false
+        restored.save()
+        runCurrent()
+        restored.open(NameDraft(null, id, true, "Рис"))
+        restored.change("Рис новый")
+        restored.save()
+        runCurrent()
+        assertEquals("Рис новый", names.value.single { it.id == id }.name)
+        assertNull(restored.state.value.draft)
+    }
+}

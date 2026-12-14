@@ -49,12 +49,22 @@ fun SeasonScreen(
     state: SeasonUiState,
     onAction: (SeasonAction) -> Unit,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
 ) {
     var pendingChange by rememberSaveable { mutableStateOf<PendingSeasonChange?>(null) }
 
     Scaffold(
         modifier = modifier,
-        topBar = { TopAppBar(title = { Text(stringResource(R.string.season_title)) }) },
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(R.string.season_title)) },
+                navigationIcon = {
+                    if (onBack != null) TextButton(onBack, enabled = !state.isWriting) {
+                        Text(stringResource(R.string.back))
+                    }
+                },
+            )
+        },
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding),
