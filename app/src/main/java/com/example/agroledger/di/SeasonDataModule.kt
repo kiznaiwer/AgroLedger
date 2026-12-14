@@ -3,7 +3,12 @@ package com.example.agroledger.di
 import android.content.Context
 import androidx.room.Room
 import com.example.agroledger.data.local.MIGRATION_1_2
+import com.example.agroledger.data.local.MIGRATION_2_3
 import com.example.agroledger.data.local.catalogCallback
+import com.example.agroledger.data.repository.ExpenseCategoryRepositoryImpl
+import com.example.agroledger.data.repository.ExpenseRepositoryImpl
+import com.example.agroledger.domain.repository.ExpenseCategoryRepository
+import com.example.agroledger.domain.repository.ExpenseRepository
 import com.example.agroledger.data.repository.CropRepositoryImpl
 import com.example.agroledger.domain.repository.CropRepository
 import com.example.agroledger.data.repository.VarietyRepositoryImpl
@@ -21,6 +26,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import java.time.Clock
 import javax.inject.Singleton
 
 @Module
@@ -42,12 +48,21 @@ abstract class SeasonDataModule {
     @Binds
     abstract fun bindProductionCycleRepository(implementation: ProductionCycleRepositoryImpl): ProductionCycleRepository
 
+    @Binds
+    abstract fun bindExpenseRepository(implementation: ExpenseRepositoryImpl): ExpenseRepository
+
+    @Binds
+    abstract fun bindExpenseCategoryRepository(implementation: ExpenseCategoryRepositoryImpl): ExpenseCategoryRepository
+
     companion object {
+        @Provides
+        fun provideClock(): Clock = Clock.systemDefaultZone()
+
         @Provides
         @Singleton
         fun provideDatabase(@ApplicationContext context: Context): AgroLedgerDatabase =
             Room.databaseBuilder(context, AgroLedgerDatabase::class.java, "agroledger.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .addCallback(catalogCallback)
                 .build()
     }

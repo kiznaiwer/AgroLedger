@@ -71,6 +71,9 @@ class ProductionCycleRepositoryImpl @Inject constructor(
                 }
             }
             if (!sameLinks && old.harvestCompletedOn != null) return@withTransaction Failure(HARVEST_COMPLETED)
+            if (!sameLinks && database.expenseDao().existsForCycle(id)) {
+                return@withTransaction Failure(HAS_EXPENSES)
+            }
         }
         if (!isValidArea(areaSquareMeters)) return@withTransaction Invalid(ProductionFieldError.NEGATIVE_AREA)
         if (database.cropDao().findById(cropId) == null) return@withTransaction Failure(CROP_NOT_FOUND)

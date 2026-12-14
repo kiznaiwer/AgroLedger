@@ -73,7 +73,10 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
 }
 
 val catalogCallback = object : RoomDatabase.Callback() {
-    override fun onCreate(db: SupportSQLiteDatabase) = seedCatalog(db)
+    override fun onCreate(db: SupportSQLiteDatabase) {
+        seedCatalog(db)
+        seedExpenseCategories(db)
+    }
 }
 
 // Frozen v2 identifiers depend only on the original labels, never on list order or later edits.

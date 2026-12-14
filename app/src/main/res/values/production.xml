@@ -18,6 +18,7 @@
     <string name="missing_crop">Культура не найдена</string>
     <string name="missing_variety">Сорт не найден</string>
     <string name="wrong_crop">Сорт принадлежит другой культуре</string>
+    <string name="cycle_has_expenses">У позиции есть расходы. Можно изменить только площадь.</string>
     <string name="locked">Сбор завершён. Можно изменить только площадь.</string>
     <string name="blank_name">Введите название</string>
     <string name="choose_crop">Выберите культуру</string>

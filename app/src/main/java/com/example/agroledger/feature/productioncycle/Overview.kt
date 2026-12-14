@@ -90,6 +90,7 @@ internal fun ProductionResult<*>.message(): Int = when (this) {
         ProductionFailure.VARIETY_NOT_FOUND -> R.string.missing_variety
         ProductionFailure.WRONG_CROP -> R.string.wrong_crop
         ProductionFailure.HARVEST_COMPLETED -> R.string.locked
+        ProductionFailure.HAS_EXPENSES -> R.string.cycle_has_expenses
     }
     else -> R.string.season_error_unexpected
 }
