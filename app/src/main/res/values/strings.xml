@@ -13,6 +13,7 @@
     <string name="season_cancel">Отмена</string>
     <string name="season_save">Сохранить</string>
     <string name="season_saving">Сохранение…</string>
+    <string name="season_draft_too_large">Большой черновик исчезнет, если Android закроет приложение. Сохраните сезон перед выходом.</string>
     <string name="season_retry">Повторить</string>
 
     <string name="season_loading">Загрузка сезонов…</string>

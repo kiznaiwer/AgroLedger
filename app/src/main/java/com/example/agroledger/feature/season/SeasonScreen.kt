@@ -129,10 +129,10 @@ fun SeasonScreen(
                             onSelect = { onAction(SeasonAction.SelectSeason(season.id)) },
                             onEdit = { onAction(SeasonAction.OpenEdit(season.id)) },
                             onComplete = {
-                                pendingChange = PendingSeasonChange(season.id, season.name, SeasonChange.COMPLETE)
+                                pendingChange = PendingSeasonChange(season.id, SeasonChange.COMPLETE)
                             },
                             onArchive = {
-                                pendingChange = PendingSeasonChange(season.id, season.name, SeasonChange.ARCHIVE)
+                                pendingChange = PendingSeasonChange(season.id, SeasonChange.ARCHIVE)
                             },
                         )
                     }
@@ -151,10 +151,12 @@ fun SeasonScreen(
     }
 
     pendingChange?.let { change ->
+        val list = state.list as? SeasonListState.Content
+        val season = list?.seasons?.firstOrNull { it.id == change.id } ?: return@let
         AlertDialog(
             onDismissRequest = { pendingChange = null },
             title = { Text(stringResource(change.kind.titleRes)) },
-            text = { Text(stringResource(change.kind.messageRes, change.name)) },
+            text = { Text(stringResource(change.kind.messageRes, season.name)) },
             confirmButton = {
                 Button(
                     enabled = !state.isWriting,
@@ -182,7 +184,6 @@ fun SeasonScreen(
 
 private data class PendingSeasonChange(
     val id: UUID,
-    val name: String,
     val kind: SeasonChange,
 ) : Serializable
 

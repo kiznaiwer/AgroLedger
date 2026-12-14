@@ -1,6 +1,7 @@
 package com.example.agroledger.data.settings
 
 import android.content.Context
+import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -13,16 +14,19 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.flow.map
 
+internal val seasonCorruptionHandler = ReplaceFileCorruptionHandler<Preferences> { emptyPreferences() }
+
 private val Context.seasonPreferences by preferencesDataStore(
     name = "season_settings",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+    corruptionHandler = seasonCorruptionHandler,
 )
 private val selectedSeasonIdKey = stringPreferencesKey("selected_season_id")
 
-class DataStoreSelectedSeasonStore @Inject constructor(
-    @ApplicationContext context: Context,
+class DataStoreSelectedSeasonStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
 ) : SelectedSeasonStore {
-    private val dataStore = context.seasonPreferences
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(context.seasonPreferences)
 
     override val selectedSeasonId = dataStore.data.map { it.readSelectedSeasonId() }
 

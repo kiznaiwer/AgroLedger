@@ -23,8 +23,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 private const val FORM_KEY = "season_form"
-// Keep the saved instance state small even when a large description is pasted.
-private const val MAX_SAVED_FORM_CHARS = 32_768
 
 @HiltViewModel
 class SeasonViewModel @Inject constructor(
@@ -172,9 +170,7 @@ class SeasonViewModel @Inject constructor(
     }
 
     private fun setForm(form: SeasonFormState?) {
-        savedStateHandle[FORM_KEY] = form?.takeIf {
-            it.name.length + it.description.orEmpty().length <= MAX_SAVED_FORM_CHARS
-        }
+        savedStateHandle[FORM_KEY] = form?.takeIf { it.canRestoreDraft }
         _uiState.update { it.copy(form = form, mutationError = null) }
     }
 

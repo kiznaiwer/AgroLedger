@@ -58,7 +58,17 @@ internal fun SeasonFormDialog(
     AlertDialog(
         onDismissRequest = { if (!isWriting) onAction(SeasonAction.CancelForm) },
         properties = dialogProperties,
-        title = { Text(stringResource(title)) },
+        title = {
+            Column {
+                Text(stringResource(title))
+                if (!form.canRestoreDraft) {
+                    SeasonErrorText(
+                        messageRes = R.string.season_draft_too_large,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
+        },
         text = {
             SeasonFormFields(
                 form = form,

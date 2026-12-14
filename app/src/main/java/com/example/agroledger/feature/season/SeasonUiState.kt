@@ -30,6 +30,8 @@ enum class SeasonFormMode {
     EDIT,
 }
 
+private const val MAX_SAVED_FORM_CHARS = 32_768
+
 data class SeasonFormState(
     val id: UUID,
     val mode: SeasonFormMode,
@@ -39,7 +41,10 @@ data class SeasonFormState(
     val description: String? = null,
     val nameError: SeasonFieldError? = null,
     val endDateError: SeasonFieldError? = null,
-) : Serializable
+) : Serializable {
+    val canRestoreDraft: Boolean
+        get() = name.length <= MAX_SAVED_FORM_CHARS - description.orEmpty().length
+}
 
 sealed interface SeasonMutationError {
     data class Rejected(val reason: SeasonMutationFailure) : SeasonMutationError
