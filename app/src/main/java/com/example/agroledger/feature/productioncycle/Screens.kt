@@ -17,15 +17,17 @@ import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.validation.*
 import com.example.agroledger.feature.crop.*
 import com.example.agroledger.feature.productioncycle.*
+import com.example.agroledger.feature.expense.expenseHistory
 import java.util.UUID
 
 @Composable
-internal fun Page(title: String, back: (() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
+internal fun Page(title: String, back: (() -> Unit)? = null, backEnabled: Boolean = true,
+                  content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                if (back != null) TextButton(onClick = back) { Text(str(R.string.back)) }
+                if (back != null) TextButton(onClick = back, enabled = backEnabled) { Text(str(R.string.back)) }
                 Text(title, style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(vertical = 12.dp), maxLines = 2,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
@@ -61,7 +63,7 @@ private fun Position(row: ProductionCycleDetails) {
 
 @Composable
 fun OverviewScreen(vm: OverviewViewModel, seasons: () -> Unit, catalog: () -> Unit,
-                   create: (UUID) -> Unit, details: (UUID) -> Unit) {
+                   create: (UUID) -> Unit, details: (UUID) -> Unit, operations: () -> Unit) {
     val s by vm.state.collectAsStateWithLifecycle()
     val season = s.season
     Page(str(R.string.home)) {
@@ -72,6 +74,7 @@ fun OverviewScreen(vm: OverviewViewModel, seasons: () -> Unit, catalog: () -> Un
                     FilledTonalButton(catalog, Modifier.weight(1f)) { Text(str(R.string.directories)) }
                 }
             }
+            item { FilledTonalButton(operations) { Text(str(R.string.operations)) } }
             item {
                 when {
                     s.seasons.loading -> Text(str(R.string.season_loading))
@@ -108,22 +111,32 @@ fun OverviewScreen(vm: OverviewViewModel, seasons: () -> Unit, catalog: () -> Un
 }
 
 @Composable
-fun DetailsScreen(vm: DetailsViewModel, id: UUID, back: () -> Unit, edit: () -> Unit) {
+fun DetailsScreen(vm: DetailsViewModel, id: UUID, back: () -> Unit, edit: () -> Unit,
+                  createExpense: () -> Unit, editExpense: (UUID) -> Unit) {
     LaunchedEffect(id) { vm.load(id) }
     val s by vm.state.collectAsStateWithLifecycle()
+    val history by vm.expenseState.collectAsStateWithLifecycle()
     val row = s.data
     Page(str(R.string.details), back) {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            when {
-                s.loading -> CircularProgressIndicator()
-                s.failed -> Retry({ vm.load(id) })
-                row == null -> ErrorLabel(R.string.missing)
-                else -> {
-                    Text(status(row.seasonName, row.seasonStatus))
-                    Position(row)
-                    Button(edit) { Text(str(R.string.season_edit)) }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+            item {
+                when {
+                    s.loading -> CircularProgressIndicator()
+                    s.failed -> Retry({ vm.load(id) })
+                    row == null -> ErrorLabel(R.string.missing)
+                    else -> {
+                        Text(status(row.seasonName, row.seasonStatus))
+                        Position(row)
+                        Button(edit) { Text(str(R.string.season_edit)) }
+                        FilledTonalButton(createExpense) { Text(str(R.string.add_expense)) }
+                        when {
+                            history.loading -> CircularProgressIndicator()
+                            history.failed -> Retry({ vm.loadExpenses(id) }, R.string.expenses_failed)
+                        }
+                    }
                 }
             }
+            if (row != null) history.data?.let { expenseHistory(it, R.string.no_expenses, editExpense) }
         }
     }
 }

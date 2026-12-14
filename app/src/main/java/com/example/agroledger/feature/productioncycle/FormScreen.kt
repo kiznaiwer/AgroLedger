@@ -61,7 +61,17 @@ private fun Fields(vm: CycleFormViewModel, s: FormState, data: Choices, d: Draft
     val seasonName = season?.let { status(it.name, it.status) } ?: str(R.string.season_error_not_found)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (s.locked) Text(str(R.string.locked))
+        if (s.harvestLocked) Text(str(R.string.locked))
+        if (d.mode == Mode.EDIT) {
+            when {
+                s.hasExpenses.loading -> Text(str(R.string.checking_expenses))
+                s.hasExpenses.failed -> Retry(vm::retry, R.string.expenses_failed)
+                s.hasExpenses.data == true -> Text(str(R.string.cycle_has_expenses))
+            }
+            if (s.restoreRequired) TextButton(vm::restoreLinks, enabled = !s.writing) {
+                Text(str(R.string.restore_links))
+            }
+        }
         if (d.mode == Mode.CREATE) Text(seasonName)
         else OutlinedButton({ picker = Picker.SEASON }, enabled = editable) {
             Text(str(R.string.field, str(R.string.season), seasonName))
@@ -111,11 +121,11 @@ private fun Fields(vm: CycleFormViewModel, s: FormState, data: Choices, d: Draft
         }
         if (d.area.length > 32768) ErrorLabel(R.string.large)
         s.error?.let { ErrorLabel(it) }
-        Button({ vm.save() }, Modifier.fillMaxWidth(), enabled = !s.writing && season != null) {
+        Button({ vm.save() }, Modifier.fillMaxWidth(), enabled = !s.writing && !s.restoreRequired && season != null) {
             Text(str(if (s.writing) R.string.season_saving else R.string.season_save))
         }
     }
-    picker?.let { type ->
+    if (editable) picker?.let { type ->
         val options = when (type) {
             Picker.SEASON -> data.seasons.map { it.id to status(it.name, it.status) }
             Picker.CROP -> data.crops.map { it.id to it.name }

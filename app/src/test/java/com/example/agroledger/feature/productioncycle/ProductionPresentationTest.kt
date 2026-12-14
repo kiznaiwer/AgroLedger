@@ -21,6 +21,7 @@ import org.junit.Assert.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProductionPresentationTest {
+    private val expenses = com.example.agroledger.feature.expense.ExpenseFake()
     private val dispatcher = StandardTestDispatcher()
     private val models = mutableListOf<ViewModel>()
     private val time = Instant.EPOCH
@@ -115,7 +116,7 @@ class ProductionPresentationTest {
     }
 
     private fun form(handle: SavedStateHandle = SavedStateHandle(), edit: Boolean = false) =
-        CycleFormViewModel(cycles, repository, crops, varieties, handle).also {
+        CycleFormViewModel(cycles, repository, crops, varieties, expenses, handle).also {
             models += it
             if (edit) it.start(Mode.EDIT, row.id) else it.start(Mode.CREATE, first.id)
             dispatcher.scheduler.runCurrent()
@@ -391,5 +392,38 @@ class ProductionPresentationTest {
         runCurrent()
         assertEquals("Рис новый", names.value.single { it.id == id }.name)
         assertNull(restored.state.value.draft)
+    }
+
+    @Test fun expenseLockIsReactiveAndRestoringLinksPreservesArea() = runTest(dispatcher) {
+        val vm = form(edit = true)
+        vm.crop(other.id)
+        vm.area("12")
+        val item = Expense(randomUUID(), row.id, randomUUID(), ExpenseType.PRODUCTION, 0,
+            LocalDate.now(), null, time, time)
+        val data = expenses.list(row.id)
+        data.value = Result.success(ExpenseList(listOf(ExpenseDetails(item, "Тест", crop.id, crop.name,
+            variety.id, variety.name, first.id, first.name, first.status))))
+        runCurrent()
+        assertTrue(vm.state.value.restoreRequired)
+        vm.save()
+        runCurrent()
+        assertTrue(writes.isEmpty())
+        assertEquals(other.id, vm.state.value.draft!!.crop)
+        vm.restoreLinks()
+        vm.season(second.id)
+        vm.variety(null)
+        assertEquals("12", vm.state.value.draft!!.area)
+        assertEquals(variety.id, vm.state.value.draft!!.variety)
+        assertEquals(first.id, vm.state.value.draft!!.season)
+        data.value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(vm.state.value.hasExpenses.failed)
+        assertTrue(vm.state.value.locked)
+        data.value = Result.success(ExpenseList(emptyList()))
+        vm.retry()
+        runCurrent()
+        assertFalse(vm.state.value.locked)
+        vm.crop(other.id)
+        assertEquals(other.id, vm.state.value.draft!!.crop)
     }
 }

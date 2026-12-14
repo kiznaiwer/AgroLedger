@@ -26,6 +26,13 @@ import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import dagger.hilt.android.testing.UninstallModules
+import com.example.agroledger.data.repository.ExpenseCategoryRepositoryImpl
+import com.example.agroledger.data.repository.ExpenseRepositoryImpl
+import com.example.agroledger.domain.repository.ExpenseInput
+import com.example.agroledger.domain.repository.SeasonConfirmation
+import com.example.agroledger.domain.repository.ExpenseRepository
+import com.example.agroledger.domain.repository.ExpenseCategoryRepository
+import java.time.Clock
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -61,6 +68,19 @@ class ProductionJourneyTest {
     private var pauseSelection: CompletableDeferred<Unit>? = null
     private val started = CompletableDeferred<UUID>()
 
+    @BindValue @JvmField val clock: Clock = Clock.systemDefaultZone()
+    @BindValue @JvmField val categories: ExpenseCategoryRepository = ExpenseCategoryRepositoryImpl(db)
+    private val realExpenses = ExpenseRepositoryImpl(db) { clock }
+    private var pauseExpense: CompletableDeferred<Unit>? = null
+    private val expenseStarted = CompletableDeferred<Unit>()
+    @BindValue @JvmField val expenses: ExpenseRepository = object : ExpenseRepository by realExpenses {
+        override suspend fun create(input: ExpenseInput, confirmations: Set<SeasonConfirmation>):
+            com.example.agroledger.domain.repository.ExpenseResult<com.example.agroledger.domain.model.Expense> {
+            expenseStarted.complete(Unit)
+            pauseExpense?.await()
+            return realExpenses.create(input, confirmations)
+        }
+    }
     @BindValue @JvmField val seasons: SeasonRepository = SeasonRepositoryImpl(db)
     @BindValue @JvmField val crops: CropRepository = CropRepositoryImpl(db)
     @BindValue @JvmField val varieties: VarietyRepository = VarietyRepositoryImpl(db)
@@ -241,5 +261,181 @@ class ProductionJourneyTest {
         }
         see("Позиции: 0")
         compose.onNodeWithText("Гала").assertDoesNotExist()
+    }
+
+    private fun history(text: String): SemanticsNodeInteraction {
+        val list = find(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.ScrollToIndex))
+        list.performScrollToNode(hasText(text))
+        return find(hasText(text))
+    }
+
+    private fun newExpense(amount: String, type: String, note: String, inline: Boolean = false) {
+        see("Новый расход")
+        type("Сумма, BYN", amount)
+        tap(type)
+        if (inline) {
+            tap("Добавить категорию")
+            type("Название", "Запчасти")
+            dialog("Сохранить")
+            see("Категория: Запчасти")
+        } else {
+            tap("Категория: Выберите категорию")
+            type("Поиск по названию", "Топливо")
+            dialog("Топливо")
+        }
+        type("Комментарий (необязательно)", note)
+    }
+
+    private fun fromJournal(amount: String, type: String, note: String) {
+        tap("Добавить расход")
+        tap("Позиция: Выберите позицию")
+        dialog("Картофель · Без сорта")
+        newExpense(amount, type, note)
+        tap("Сохранить")
+    }
+
+    @Test fun expenseJourney() {
+        tap("Сезоны")
+        addSeason("Весна")
+        potato()
+        type("Площадь", "1")
+        tap("Сохранить")
+        see("Позиции: 1")
+        potato()
+        tap("Сорт: Без сорта")
+        type("Поиск по названию", "Гала")
+        dialog("Гала")
+        type("Площадь", "2")
+        tap("Сохранить")
+        see("Позиции: 2")
+        tap("Операции")
+        see("Расходов пока нет")
+        fromJournal("12,34", "Производственный", "Посадка")
+        see("Всего расходов: 12,34 BYN")
+        fromJournal("5.1", "Реализационный", "Доставка")
+        see("Всего расходов: 17,44 BYN")
+        see("Производственные: 12,34 BYN")
+        see("Реализационные: 5,10 BYN")
+        tap("Фильтры")
+        dialog("Реализационный")
+        dialog("Применить")
+        see("Всего расходов: 5,10 BYN")
+        see("Производственные: 0,00 BYN")
+        tap("Сбросить фильтры")
+        see("Всего расходов: 17,44 BYN")
+        tap("Назад")
+        tap("Гала")
+        see("Всего расходов: 0,00 BYN")
+        tap("Добавить расход")
+        see("Позиция: Картофель · Гала")
+        newExpense("1", "Производственный", "Ремонт", inline = true)
+        compose.activityRule.scenario.recreate()
+        see("Ремонт")
+        see("Категория: Запчасти")
+        tap("Сохранить")
+        see("Всего расходов: 1,00 BYN")
+        tap("Редактировать")
+        see("У позиции есть расходы. Можно изменить только площадь.")
+        find(hasText("Культура: Картофель")).assertIsNotEnabled()
+        find(hasText("Сорт: Гала")).assertIsNotEnabled()
+        find(hasText("Сезон: Весна · Активный")).assertIsNotEnabled()
+        type("Площадь", "3")
+        tap("Сохранить")
+        see("300 м²")
+        tap("Назад")
+        tap("Операции")
+        see("Всего расходов: 18,44 BYN")
+        tap("Категории расходов")
+        type("Поиск по названию", "Запчасти")
+        find(hasText("Запчасти") and hasClickAction() and !hasSetTextAction()).performClick()
+        type("Название", "Ремкомплект")
+        dialog("Сохранить")
+        compose.waitUntil(15000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        tap("Назад")
+        see("Всего расходов: 18,44 BYN")
+        history("Ремкомплект").performClick()
+        tap("Позиция: Картофель · Гала")
+        dialog("Картофель · Без сорта")
+        type("Сумма, BYN", "2")
+        tap("Сохранить")
+        see("Операции")
+        history("Всего расходов: 19,44 BYN")
+        tap("Назад")
+        tap("Гала")
+        see("Расходов пока нет")
+        tap("Назад")
+        tap("Без сорта")
+        see("Всего расходов: 19,44 BYN")
+        history("Ремонт").performClick()
+        tap("Удалить расход")
+        dialog("Отмена")
+        see("Редактирование расхода")
+        runBlocking { assertEquals(3, expenses.observeBySeason(selection.selectedSeasonId.first()!!).first().items.size) }
+        tap("Удалить расход")
+        dialog("Удалить")
+        see("Позиция")
+        history("Всего расходов: 17,44 BYN")
+        tap("Назад")
+        tap("Сезоны")
+        tap("Завершить")
+        dialog("Завершить")
+        see("Завершённый")
+        tap("Назад")
+        tap("Операции")
+        see("Всего расходов: 17,44 BYN")
+        fromJournal("0", "Производственный", "Нулевой")
+        dialog("Отмена")
+        see("Нулевой")
+        tap("Сохранить")
+        dialog("Подтвердить")
+        see("Всего расходов: 17,44 BYN")
+        history("Нулевой")
+    }
+
+    @Test fun expenseWriteBlocksBackAndRestoresEntryAfterRotation() {
+        tap("Сезоны")
+        addSeason("Лето")
+        potato()
+        type("Площадь", "1")
+        tap("Сохранить")
+        see("Позиции: 1")
+        tap("Без сорта")
+        tap("Добавить расход")
+        newExpense("3,14", "Производственный", "Проверка")
+        compose.activityRule.scenario.onActivity {
+            it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        compose.waitUntil(15000) {
+            compose.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        }
+        see("Проверка")
+        see("3,14")
+        compose.activityRule.scenario.onActivity {
+            it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        compose.waitUntil(15000) {
+            compose.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+        }
+        val gate = CompletableDeferred<Unit>()
+        compose.runOnIdle { pauseExpense = gate }
+        tap("Сохранить")
+        compose.waitUntil(15000) { expenseStarted.isCompleted }
+        try {
+            find(hasText("Назад")).assertIsNotEnabled()
+            find(hasText("Сохранение…")).assertIsNotEnabled()
+            Espresso.pressBack()
+            compose.runOnIdle {
+                val dispatcher = compose.activity.onBackPressedDispatcher
+                dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 50f, 0f, BackEventCompat.EDGE_LEFT))
+                dispatcher.dispatchOnBackProgressed(BackEventCompat(150f, 50f, 0.8f, BackEventCompat.EDGE_LEFT))
+                dispatcher.onBackPressed()
+            }
+            see("Новый расход")
+            find(hasText("Сумма, BYN")).assertIsNotEnabled()
+        } finally {
+            gate.complete(Unit)
+        }
+        see("Всего расходов: 3,14 BYN")
+        see("Редактировать")
     }
 }

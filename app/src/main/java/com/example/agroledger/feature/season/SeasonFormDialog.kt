@@ -97,8 +97,8 @@ internal fun SeasonFormDialog(
             SeasonDateField.START -> form.startDate
             SeasonDateField.END -> form.endDate
         }
-        SeasonDatePickerDialog(
-            field = field,
+        CalendarDialog(
+            titleRes = field.titleRes,
             selected = selected,
             displayed = selected ?: form.startDate,
             isWriting = isWriting,
@@ -203,8 +203,8 @@ private fun SeasonDateButton(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SeasonDatePickerDialog(
-    field: SeasonDateField,
+internal fun CalendarDialog(
+    @StringRes titleRes: Int,
     selected: LocalDate?,
     displayed: LocalDate,
     isWriting: Boolean,
@@ -241,7 +241,7 @@ private fun SeasonDatePickerDialog(
             showModeToggle = false,
             title = {
                 Text(
-                    text = stringResource(field.titleRes),
+                    text = stringResource(titleRes),
                     modifier = Modifier.padding(start = 24.dp, top = 16.dp, end = 24.dp),
                     style = MaterialTheme.typography.labelLarge,
                 )
