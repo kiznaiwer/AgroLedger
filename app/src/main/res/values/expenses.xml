@@ -36,7 +36,15 @@
     <string name="choose_type">Выберите тип затрат</string>
     <string name="missing_position">Позиция не найдена в этом сезоне</string>
     <string name="missing_category">Категория не найдена</string>
-    <string name="expense_changed">Расход изменился. Проверьте данные и повторите действие.</string>
+    <string name="expense_changed">Расход изменился после открытия формы. Ваш ввод сохранён в черновике. Для редактирования загрузите актуальную запись.</string>
+    <string name="reload_expense">Загрузить актуальную запись</string>
+    <string name="reload_expense_question">Заменить черновик?</string>
+    <string name="reload_expense_warning">Несохранённые изменения будут потеряны. Форма заполнится последними сохранёнными данными расхода.</string>
+    <string name="clear_filter">Очистить</string>
+    <string name="clear_position_filter">Снять фильтр позиции</string>
+    <string name="clear_category_filter">Снять фильтр категории</string>
+    <string name="clear_period_start">Очистить начальную дату</string>
+    <string name="clear_period_end">Очистить конечную дату</string>
     <string name="future_date">Дата расхода не может быть позже сегодняшней</string>
     <string name="money_empty">Введите сумму</string>
     <string name="money_negative">Сумма не может быть отрицательной</string>

@@ -86,17 +86,25 @@ private fun FilterDialog(vm: JournalViewModel, s: JournalState, f: ExpenseFilter
     AlertDialog(onDismissRequest = vm::cancel, title = { Text(str(R.string.filters)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                ExpenseChoice(R.string.details, s.positions.options(), f.cycle, R.string.any_choice) {
-                    vm.change(f.copy(cycle = it))
+                FilterField(f.cycle != null, R.string.clear_position_filter, { vm.change(f.copy(cycle = null)) }) {
+                    ExpenseChoice(R.string.details, s.positions.options(), f.cycle, R.string.any_choice) {
+                        vm.change(f.copy(cycle = it))
+                    }
                 }
-                ExpenseChoice(R.string.category, s.categories.map { it.id to it.name }, f.category, R.string.any_choice) {
-                    vm.change(f.copy(category = it))
+                FilterField(f.category != null, R.string.clear_category_filter, { vm.change(f.copy(category = null)) }) {
+                    ExpenseChoice(R.string.category, s.categories.map { it.id to it.name }, f.category, R.string.any_choice) {
+                        vm.change(f.copy(category = it))
+                    }
                 }
                 TypeOptions(f.type, true) { vm.change(f.copy(type = it.takeUnless { it == f.type })) }
-                DateField(R.string.period_start, f.from) { vm.change(f.copy(from = it)) }
-                DateField(R.string.period_end, f.to) { vm.change(f.copy(to = it)) }
+                FilterField(f.from != null, R.string.clear_period_start, { vm.change(f.copy(from = null)) }) {
+                    DateField(R.string.period_start, f.from) { vm.change(f.copy(from = it)) }
+                }
+                FilterField(f.to != null, R.string.clear_period_end, { vm.change(f.copy(to = null)) }) {
+                    DateField(R.string.period_end, f.to) { vm.change(f.copy(to = it)) }
+                }
                 if (s.invalidPeriod) ErrorLabel(R.string.season_error_date_range)
-                TextButton(vm::reset) { Text(str(R.string.reset_filters)) }
+                TextButton(vm::resetDraft) { Text(str(R.string.reset_filters)) }
             }
         },
         confirmButton = { TextButton(vm::apply) { Text(str(R.string.apply_filter)) } },

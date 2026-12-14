@@ -29,6 +29,7 @@ import dagger.hilt.android.testing.UninstallModules
 import com.example.agroledger.data.repository.ExpenseCategoryRepositoryImpl
 import com.example.agroledger.data.repository.ExpenseRepositoryImpl
 import com.example.agroledger.domain.repository.ExpenseInput
+import com.example.agroledger.domain.repository.ExpenseResult
 import com.example.agroledger.domain.repository.SeasonConfirmation
 import com.example.agroledger.domain.repository.ExpenseRepository
 import com.example.agroledger.domain.repository.ExpenseCategoryRepository
@@ -294,6 +295,47 @@ class ProductionJourneyTest {
         tap("Сохранить")
     }
 
+    @Test fun expenseConflictPreservesInputUntilExplicitReload() {
+        tap("Сезоны")
+        addSeason("Весна")
+        potato()
+        type("Площадь", "1")
+        tap("Сохранить")
+        see("Позиции: 1")
+        tap("Операции")
+        see("Расходов пока нет")
+        fromJournal("1,23", "Производственный", "Первая запись")
+        see("Всего расходов: 1,23 BYN")
+        history("Первая запись").performClick()
+        type("Комментарий (необязательно)", "Мой черновик")
+        val id = runBlocking {
+            val current = realExpenses.observeBySeason(selection.selectedSeasonId.first()!!).first().items.single().expense
+            val result = realExpenses.update(ExpenseInput(current.id, current.cycleId, current.categoryId,
+                current.type, 456, current.date, current.comment))
+            assertTrue(result is ExpenseResult.Success)
+            current.id
+        }
+        see("Загрузить актуальную запись")
+        find(hasText("Сохранить") and hasClickAction()).assertIsNotEnabled()
+        tap("Загрузить актуальную запись")
+        see("Заменить черновик?")
+        dialog("Отмена")
+        see("Мой черновик")
+        see("1,23")
+        tap("Загрузить актуальную запись")
+        dialog("Загрузить актуальную запись")
+        see("4,56")
+        see("Первая запись")
+        type("Комментарий (необязательно)", "После обновления")
+        tap("Сохранить")
+        see("Всего расходов: 4,56 BYN")
+        runBlocking {
+            val updated = realExpenses.observeById(id).first()!!
+            assertEquals(456L, updated.amountKopecks)
+            assertEquals("После обновления", updated.comment)
+        }
+    }
+
     @Test fun expenseJourney() {
         tap("Сезоны")
         addSeason("Весна")
@@ -319,6 +361,24 @@ class ProductionJourneyTest {
         tap("Фильтры")
         dialog("Реализационный")
         dialog("Применить")
+        see("Всего расходов: 5,10 BYN")
+        see("Производственные: 0,00 BYN")
+        tap("Фильтры")
+        dialog("Позиция: Все")
+        dialog("Картофель · Гала")
+        dialog("Категория: Все")
+        type("Поиск по названию", "Топливо")
+        dialog("Топливо")
+        find(hasContentDescription("Снять фильтр позиции")).performClick()
+        see("Позиция: Все")
+        see("Категория: Топливо")
+        find(hasContentDescription("Снять фильтр категории")).performClick()
+        see("Категория: Все")
+        dialog("Применить")
+        see("Всего расходов: 5,10 BYN")
+        tap("Фильтры")
+        dialog("Сбросить фильтры")
+        dialog("Отмена")
         see("Всего расходов: 5,10 BYN")
         see("Производственные: 0,00 BYN")
         tap("Сбросить фильтры")

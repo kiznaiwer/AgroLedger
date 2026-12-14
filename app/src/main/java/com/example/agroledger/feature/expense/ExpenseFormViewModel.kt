@@ -10,6 +10,7 @@ import com.example.agroledger.feature.productioncycle.Read
 import com.example.agroledger.feature.productioncycle.read
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.Serializable
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.util.UUID
 import javax.inject.Inject
@@ -20,6 +21,19 @@ import java.time.Clock
 import javax.inject.Provider
 
 enum class ExpenseMode { SEASON, CYCLE, EDIT }
+
+// Only Expense fields identify the revision. The sole free-text field comes last,
+// with a presence marker so null and an empty comment have distinct encodings.
+private fun Expense.version(): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val fields = "$id|$cycleId|$categoryId|${type.name}|$amountKopecks|$date|$createdAt|$updatedAt|"
+    digest.update(fields.toByteArray())
+    comment?.let {
+        digest.update(1.toByte())
+        digest.update(it.toByteArray())
+    }
+    return digest.digest().toHexString()
+}
 
 data class ExpenseDraft(
     val mode: ExpenseMode,
@@ -33,6 +47,7 @@ data class ExpenseDraft(
     val amount: String = "",
     val comment: String = "",
     val changed: Boolean = false,
+    val baseVersion: String? = null,
 ) : Serializable {
     val large get() = amount.length + comment.length > 32768
 }
@@ -42,7 +57,9 @@ data class ExpenseChoices(
     val categories: List<ExpenseCategory>,
     val existing: ExpenseDetails?,
     val origin: ProductionCycle?,
-)
+) {
+    val version = existing?.expense?.version()
+}
 
 sealed interface ExpenseAction {
     data class Save(val input: ExpenseInput) : ExpenseAction
@@ -51,11 +68,17 @@ sealed interface ExpenseAction {
 
 data class ExpensePending(
     val draft: ExpenseDraft,
-    val original: Expense?,
     val action: ExpenseAction,
     val accepted: Set<SeasonConfirmation> = emptySet(),
     val missing: Set<SeasonConfirmation> = emptySet(),
-)
+) {
+    // Deletion targets the record shown in its own dialog, independently of edits.
+    fun matches(current: Expense?): Boolean = when (action) {
+        is ExpenseAction.Delete -> current == action.row.expense
+        is ExpenseAction.Save -> draft.mode != ExpenseMode.EDIT ||
+            (current != null && current.version() == draft.baseVersion)
+    }
+}
 
 data class ExpenseFormState(
     val draft: ExpenseDraft? = null,
@@ -65,6 +88,8 @@ data class ExpenseFormState(
     val writing: Boolean = false,
     val finished: Boolean = false,
     val discard: Boolean = false,
+    val conflict: Boolean = false,
+    val reloadRequested: Boolean = false,
     val moneyError: MoneyError? = null,
     val error: Int? = null,
 )
@@ -109,26 +134,48 @@ class ExpenseFormViewModel @Inject constructor(
         retry()
     }
 
-    fun retry() {
+    fun requestReload() {
+        val s = ui.value
+        if (!busy() && s.conflict && !s.discard && s.pending == null && s.choices.data?.existing != null) {
+            ui.value = s.copy(reloadRequested = true)
+        }
+    }
+
+    fun confirmReload() {
+        if (busy() || !ui.value.reloadRequested) return
+        ui.update { it.copy(reloadRequested = false, pending = null) }
+        observe(reloadDraft = true)
+    }
+
+    fun retry() = observe(reloadDraft = false)
+
+    private fun observe(reloadDraft: Boolean) {
         if (ui.value.writing || ui.value.finished) return
         reading?.cancel()
         reading = viewModelScope.launch {
+            var replace = reloadDraft
             read {
                 val original = if (mode == ExpenseMode.EDIT) expenses.observeDetailsById(owner) else flowOf(null)
                 val origin = if (mode == ExpenseMode.CYCLE) cycles.observeProductionCycleById(owner) else flowOf(null)
                 combine(seasons.observeSeasons(), categories.observeCategories(), original, origin, ::ExpenseChoices)
             }.collect { result ->
                 val data = result.data
-                ui.update { s ->
-                    if (s.pending != null && (data == null || data.existing?.expense != s.pending.original)) {
-                        s.copy(choices = result, pending = null, error = R.string.expense_changed)
-                    } else s.copy(choices = result)
-                }
-                if (data != null && ui.value.draft == null && !ui.value.finished) {
-                    val initial = initialDraft(data) ?: return@collect
-                    store(initial)
+                val s = ui.value
+                val initial = if (data != null && (replace || s.draft == null) && !s.finished) initialDraft(data) else null
+                if (initial != null) {
+                    store(initial, initialize = true)
                     editor.restore("$route/${initial.id}", true)
                     loadPositions(initial.season)
+                }
+                // A failed or missing read must never authorize a later, silent reload.
+                if (!result.loading) replace = false
+                ui.update { current ->
+                    val draft = current.draft
+                    val stale = draft?.mode == ExpenseMode.EDIT && data?.existing != null &&
+                        data.version != draft.baseVersion
+                    val pending = current.pending?.takeIf { data != null && it.matches(data.existing?.expense) }
+                    current.copy(choices = result, conflict = current.conflict || stale, pending = pending,
+                        reloadRequested = current.reloadRequested && data?.existing != null)
                 }
             }
         }
@@ -140,7 +187,7 @@ class ExpenseFormViewModel @Inject constructor(
             val row = data.existing ?: return null
             val e = row.expense
             return ExpenseDraft(mode, owner, e.id, row.seasonId, e.date, e.cycleId, e.categoryId,
-                e.type, Byn.format(e.amountKopecks), e.comment.orEmpty())
+                e.type, Byn.format(e.amountKopecks), e.comment.orEmpty(), baseVersion = data.version)
         }
         val season = if (mode == ExpenseMode.CYCLE) data.origin?.seasonId ?: return null else owner
         if (data.seasons.none { it.id == season }) return null
@@ -159,17 +206,18 @@ class ExpenseFormViewModel @Inject constructor(
         }
     }
 
-    private fun store(d: ExpenseDraft) {
+    private fun store(d: ExpenseDraft, initialize: Boolean = false) {
         handle["expenseRoute"] = route
         handle["expenseId"] = d.id
         handle["expense"] = d.takeUnless { it.large }
-        ui.update { it.copy(draft = d, error = null, moneyError = null, pending = null) }
+        ui.update { it.copy(draft = d, error = null, moneyError = null, pending = null,
+            conflict = !initialize && it.conflict) }
     }
 
     private fun busy() = ui.value.writing || ui.value.finished || editor.state.value.draft != null
 
     private fun change(transform: (ExpenseDraft) -> ExpenseDraft) {
-        if (busy() || ui.value.discard) return
+        if (busy() || ui.value.discard || ui.value.reloadRequested) return
         val d = ui.value.draft ?: return
         val next = transform(d)
         if (next == d) return
@@ -188,18 +236,18 @@ class ExpenseFormViewModel @Inject constructor(
     fun comment(value: String) = change { it.copy(comment = value) }
 
     fun addCategory() {
-        if (busy() || ui.value.draft == null || ui.value.discard) return
+        if (busy() || ui.value.draft == null || ui.value.discard || ui.value.reloadRequested) return
         cancel()
         editor.open()
     }
 
-    fun cancel() { if (!busy()) ui.update { it.copy(pending = null, discard = false) } }
+    fun cancel() { if (!busy()) ui.update { it.copy(pending = null, discard = false, reloadRequested = false) } }
 
     fun leave(force: Boolean = false) {
         val s = ui.value
         if (!::owner.isInitialized || busy()) return
         when {
-            s.pending != null -> cancel()
+            s.pending != null || s.reloadRequested -> cancel()
             s.discard && !force -> cancel()
             s.draft?.changed == true && !s.discard -> ui.value = s.copy(discard = true)
             else -> finish()
@@ -216,7 +264,7 @@ class ExpenseFormViewModel @Inject constructor(
         val s = ui.value
         val d = s.draft ?: return
         val choices = s.choices.data ?: return
-        if (busy() || s.discard || s.pending != null) return
+        if (busy() || s.discard || s.pending != null || s.conflict || s.reloadRequested) return
         val money = Byn.parse(d.amount)
         val error = when {
             mode == ExpenseMode.EDIT && choices.existing == null -> R.string.missing
@@ -235,15 +283,15 @@ class ExpenseFormViewModel @Inject constructor(
         }
         val input = ExpenseInput(d.id, requireNotNull(d.cycle), requireNotNull(d.category),
             requireNotNull(d.type), (money as MoneyInput.Valid).kopecks, d.date, d.comment)
-        execute(ExpensePending(d, choices.existing?.expense, ExpenseAction.Save(input)))
+        execute(ExpensePending(d, ExpenseAction.Save(input)))
     }
 
     fun requestDelete() {
         val s = ui.value
         val row = s.choices.data?.existing ?: return
         val d = s.draft ?: return
-        if (busy() || s.discard || s.pending != null || mode != ExpenseMode.EDIT) return
-        ui.value = s.copy(pending = ExpensePending(d, row.expense, ExpenseAction.Delete(row)), error = null)
+        if (busy() || s.discard || s.pending != null || s.reloadRequested || mode != ExpenseMode.EDIT) return
+        ui.value = s.copy(pending = ExpensePending(d, ExpenseAction.Delete(row)), error = null)
     }
 
     fun confirm(pending: ExpensePending) {
@@ -260,8 +308,8 @@ class ExpenseFormViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 // A user may leave either dialog open while the record changes.
-                if (intent.original != null && expenses.observeById(owner).first() != intent.original) {
-                    ui.update { it.copy(error = R.string.expense_changed) }
+                if (mode == ExpenseMode.EDIT && !intent.matches(expenses.observeById(owner).first())) {
+                    ui.update { it.copy(conflict = true) }
                     return@launch
                 }
                 val result = when (val action = intent.action) {
@@ -272,8 +320,8 @@ class ExpenseFormViewModel @Inject constructor(
                 when (result) {
                     is ExpenseResult.Success -> finish()
                     is ExpenseResult.ConfirmationRequired -> ui.update { s ->
-                        if (s.choices.data?.existing?.expense != intent.original)
-                            s.copy(error = R.string.expense_changed)
+                        if (!intent.matches(s.choices.data?.existing?.expense))
+                            s.copy(conflict = true)
                         else s.copy(pending = intent.copy(missing = result.missing))
                     }
                     is ExpenseResult.Invalid -> ui.update { s ->

@@ -128,6 +128,8 @@ class JournalViewModel @Inject constructor(
         } else publish(s.copy(filter = draft, editing = null, invalidPeriod = false))
     }
 
+    fun resetDraft() = change(ExpenseFilter(season = ui.value.season?.id))
+
     fun reset() = publish(ui.value.copy(filter = ExpenseFilter(season = ui.value.season?.id),
         editing = null, invalidPeriod = false))
 }

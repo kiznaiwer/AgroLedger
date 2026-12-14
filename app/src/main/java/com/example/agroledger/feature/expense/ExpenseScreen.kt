@@ -102,6 +102,11 @@ fun ExpenseScreen(vm: ExpenseFormViewModel, mode: ExpenseMode, owner: UUID, back
     }
     CategoryDialog(vm.editor)
     if (s.discard) Confirm(R.string.discard, R.string.leave, { vm.leave(true) }, vm::cancel)
+    if (s.reloadRequested) {
+        Confirm(R.string.reload_expense_question, R.string.reload_expense, vm::confirmReload, vm::cancel) {
+            Text(str(R.string.reload_expense_warning))
+        }
+    }
     s.pending?.let { pending ->
         val deletion = pending.action as? ExpenseAction.Delete
         if (deletion != null && pending.missing.isEmpty()) {
@@ -162,7 +167,12 @@ private fun ExpenseFields(vm: ExpenseFormViewModel, s: ExpenseFormState, data: E
             label = { Text(str(R.string.expense_comment)) }, maxLines = 5)
         if (d.large) ErrorLabel(R.string.large)
         s.error?.let { ErrorLabel(it) }
-        Button(vm::save, Modifier.fillMaxWidth(), enabled = enabled && s.positions.data != null && season != null) {
+        if (s.conflict && enabled) {
+            ErrorLabel(R.string.expense_changed)
+            OutlinedButton(vm::requestReload, Modifier.fillMaxWidth()) { Text(str(R.string.reload_expense)) }
+        }
+        Button(vm::save, Modifier.fillMaxWidth(), enabled = enabled && !s.conflict &&
+            s.positions.data != null && season != null) {
             Text(str(if (s.writing) R.string.season_saving else R.string.season_save))
         }
         if (d.mode == ExpenseMode.EDIT) TextButton(vm::requestDelete, enabled = enabled) {

@@ -7,7 +7,10 @@ import com.example.agroledger.R
 import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.repository.*
 import com.example.agroledger.domain.validation.MoneyError
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.ObjectInputStream
+import java.io.ObjectOutputStream
 import java.math.BigInteger
 import java.time.*
 import java.util.UUID
@@ -204,12 +207,199 @@ class ExpensePresentationTest {
         assertEquals("текст", restored.state.value.draft!!.comment)
     }
 
+    @Test fun staleDraftCannotOverwriteUneditedAmountWithSameTimestamp() = runTest(dispatcher) {
+        val vm = form(ExpenseMode.EDIT)
+        vm.comment("Ввод")
+        expenses.record.value = row.copy(expense = item.copy(amountKopecks = 456))
+        runCurrent()
+        assertEquals(456L, vm.state.value.choices.data!!.existing!!.expense.amountKopecks)
+        vm.save()
+        runCurrent()
+        assertTrue("Unexpected update: ${expenses.writes}", expenses.writes.isEmpty())
+        assertEquals("Ввод", vm.state.value.draft!!.comment)
+        assertEquals("1,23", vm.state.value.draft!!.amount)
+    }
+
+    @Test fun reloadUsesLatestSeasonPositionsAndDiscardsOnlyAfterConfirmation() = runTest(dispatcher) {
+        val vm = form(ExpenseMode.EDIT)
+        vm.comment("Ввод")
+        expenses.record.value = row.copy(expense = item.copy(comment = "Изменение"))
+        runCurrent()
+        assertTrue(vm.state.value.conflict)
+        assertEquals("Ввод", vm.state.value.draft!!.comment)
+        vm.requestReload()
+        assertTrue(vm.state.value.reloadRequested)
+        vm.cancel()
+        vm.confirmReload()
+        vm.retry()
+        runCurrent()
+        assertTrue(vm.state.value.conflict)
+        assertEquals("Ввод", vm.state.value.draft!!.comment)
+        vm.requestReload()
+        expenses.record.value = row.copy(seasonId = b.id, seasonName = b.name,
+            expense = item.copy(cycleId = second.id, amountKopecks = 456, comment = "Новый текст"))
+        vm.confirmReload()
+        runCurrent()
+        val state = vm.state.value
+        assertFalse(state.conflict)
+        assertFalse(state.reloadRequested)
+        assertFalse(state.draft!!.changed)
+        assertEquals(b.id, state.draft.season)
+        assertEquals(second, state.positions.data!!.single().cycle)
+        assertEquals("Новый текст", state.draft.comment)
+        assertEquals("4,56", state.draft.amount)
+        assertNull(state.pending)
+        assertTrue(expenses.writes.isEmpty())
+        vm.comment("После обновления")
+        vm.save()
+        runCurrent()
+        val input = expenses.writes.single().first!!
+        assertEquals(second.id, input.cycleId)
+        assertEquals(456L, input.amountKopecks)
+        assertEquals("После обновления", input.comment)
+        assertTrue(vm.state.value.finished)
+    }
+
+    @Test fun serializedDraftRetainsOriginalVersionWithoutCopyingLargeComment() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        expenses.record.value = row.copy(expense = item.copy(comment = "Я".repeat(70000)))
+        val vm = form(ExpenseMode.EDIT, handle)
+        vm.comment("Короткий черновик")
+        val bytes = ByteArrayOutputStream()
+        ObjectOutputStream(bytes).use { it.writeObject(handle.get<ExpenseDraft>("expense")!!) }
+        assertTrue(bytes.size() < 4096)
+        val snapshot = ObjectInputStream(bytes.toByteArray().inputStream()).use { it.readObject() as ExpenseDraft }
+        val unchanged = form(ExpenseMode.EDIT, SavedStateHandle(mapOf("expense" to snapshot)))
+        assertFalse(unchanged.state.value.conflict)
+        expenses.record.value = row.copy(expense = item.copy(comment = "Я".repeat(69999) + "Б"))
+        runCurrent()
+        assertTrue(vm.state.value.conflict)
+        val restored = form(ExpenseMode.EDIT, SavedStateHandle(mapOf("expense" to snapshot)))
+        assertTrue(restored.state.value.conflict)
+        assertEquals("Короткий черновик", restored.state.value.draft!!.comment)
+        restored.save()
+        runCurrent()
+        assertTrue(expenses.writes.isEmpty())
+    }
+
+    @Test fun namesAndSeasonStatusAreOutsideExpenseVersion() = runTest(dispatcher) {
+        val vm = form(ExpenseMode.EDIT)
+        vm.comment("Ввод")
+        expenses.record.value = row.copy(categoryName = "Новое имя", cropName = "Перец",
+            varietyName = "Новый сорт", seasonStatus = SeasonStatus.COMPLETED)
+        runCurrent()
+        assertFalse(vm.state.value.conflict)
+        assertEquals("Ввод", vm.state.value.draft!!.comment)
+        vm.save()
+        runCurrent()
+        assertEquals("Ввод", expenses.writes.single().first!!.comment)
+        assertTrue(vm.state.value.finished)
+    }
+
+    @Test fun expenseChangeCancelsPendingUpdateAndInvalidatesLateConfirmation() = runTest(dispatcher) {
+        val vm = form(ExpenseMode.EDIT)
+        vm.comment("Ввод")
+        val source = SeasonConfirmation(a.id, SeasonStatus.COMPLETED)
+        expenses.answer = { ExpenseResult.ConfirmationRequired(setOf(source)) }
+        vm.save()
+        runCurrent()
+        val pending = vm.state.value.pending!!
+        expenses.record.value = row.copy(expense = item.copy(type = ExpenseType.SELLING))
+        runCurrent()
+        assertNull(vm.state.value.pending)
+        assertTrue(vm.state.value.conflict)
+        vm.confirm(pending)
+        vm.save()
+        runCurrent()
+        assertEquals(1, expenses.writes.size)
+        assertEquals("Ввод", vm.state.value.draft!!.comment)
+        vm.requestReload()
+        vm.confirmReload()
+        runCurrent()
+        vm.confirm(pending)
+        vm.save()
+        runCurrent()
+        assertEquals(2, expenses.writes.size)
+        assertTrue(expenses.writes.last().second.isEmpty())
+        assertEquals(ExpenseType.SELLING, expenses.writes.last().first!!.type)
+    }
+
+    @Test fun finalReadStopsUpdateBeforeDetailsObserverCatchesUp() = runTest(dispatcher) {
+        val vm = form(ExpenseMode.EDIT)
+        vm.amount("2")
+        vm.save()
+        expenses.record.value = row.copy(expense = item.copy(date = today.minusDays(1)))
+        runCurrent()
+        assertTrue(expenses.writes.isEmpty())
+        assertTrue(vm.state.value.conflict)
+        assertEquals("2", vm.state.value.draft!!.amount)
+    }
+
+    @Test fun eachFilterCanBeRemovedWithoutChangingTheOthers() = runTest(dispatcher) {
+        val filter = ExpenseFilter(a.id, first.id, category.id, item.type, today, today)
+        val other = first.copy(id = randomUUID())
+        rows.value += other
+        val alternatives = listOf(
+            filter.copy(cycle = null) to item.copy(cycleId = other.id),
+            filter.copy(category = null) to item.copy(categoryId = randomUUID()),
+            filter.copy(type = null) to item.copy(type = ExpenseType.SELLING),
+            filter.copy(from = null) to item.copy(date = today.minusDays(1)),
+            filter.copy(to = null) to item.copy(date = today.plusDays(1)),
+        )
+        val items = alternatives.map { it.second.copy(id = randomUUID()) }
+        expenses.list(a.id).value = Result.success(ExpenseList((listOf(item) + items).map { row.copy(expense = it) }))
+        val vm = journal()
+        runCurrent()
+        for ((index, option) in alternatives.withIndex()) {
+            vm.edit()
+            vm.change(filter)
+            vm.apply()
+            vm.edit()
+            vm.change(option.first)
+            assertEquals(filter, vm.state.value.filter)
+            assertEquals(BigInteger.valueOf(123), vm.state.value.expenses.data!!.totals.totalKopecks)
+            vm.apply()
+            assertEquals(option.first, vm.state.value.filter)
+            val list = vm.state.value.expenses.data!!
+            assertEquals(listOf(item, items[index]), list.items.map { it.expense })
+            assertEquals(BigInteger.valueOf(246), list.totals.totalKopecks)
+        }
+    }
+
+    @Test fun resetInDialogCanBeCancelledOrAppliedWithoutChangingTotalsPrematurely() = runTest(dispatcher) {
+        val selling = row.copy(expense = item.copy(id = randomUUID(), type = ExpenseType.SELLING, amountKopecks = 7))
+        val full = ExpenseList(listOf(row, selling))
+        expenses.list(a.id).value = Result.success(full)
+        val vm = journal()
+        runCurrent()
+        val filter = ExpenseFilter(a.id, first.id, category.id, item.type, today, today)
+        vm.edit()
+        vm.change(filter)
+        vm.apply()
+        val applied = vm.state.value
+        vm.edit()
+        vm.change(filter.copy(from = today.plusDays(1)))
+        vm.apply()
+        assertTrue(vm.state.value.invalidPeriod)
+        vm.resetDraft()
+        assertFalse(vm.state.value.invalidPeriod)
+        assertEquals(ExpenseFilter(a.id), vm.state.value.editing)
+        assertEquals(filter, vm.state.value.filter)
+        assertEquals(applied.expenses.data!!.totals, vm.state.value.expenses.data!!.totals)
+        vm.cancel()
+        assertEquals(applied, vm.state.value)
+        vm.edit()
+        vm.resetDraft()
+        vm.apply()
+        assertFalse(vm.state.value.filter.active)
+        assertEquals(full, vm.state.value.expenses.data)
+        assertEquals(BigInteger.valueOf(130), vm.state.value.expenses.data!!.totals.totalKopecks)
+    }
+
     @Test fun transferReplacesOldStatusAndKeepsSourcePermissionOnlyForSameSnapshot() = runTest(dispatcher) {
         val vm = form(ExpenseMode.EDIT)
         assertEquals("1,23", vm.state.value.draft!!.amount)
         vm.comment("Ввод")
-        expenses.record.value = row.copy(expense = item.copy(comment = "Изменение"))
-        runCurrent()
         assertEquals("Ввод", vm.state.value.draft!!.comment)
         vm.season(b.id)
         assertNull(vm.state.value.draft!!.cycle)

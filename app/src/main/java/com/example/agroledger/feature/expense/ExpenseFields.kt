@@ -7,7 +7,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource as str
 import androidx.compose.ui.unit.dp
 import com.example.agroledger.R
@@ -41,6 +44,19 @@ internal fun TypeOptions(value: ExpenseType?, enabled: Boolean, change: (Expense
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         ExpenseType.entries.forEach { type ->
             FilterChip(value == type, { change(type) }, enabled = enabled, label = { Text(type.label()) })
+        }
+    }
+}
+
+@Composable
+internal fun FilterField(active: Boolean, clearLabel: Int, clear: () -> Unit, field: @Composable () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) { field() }
+        if (active) {
+            val label = str(clearLabel)
+            TextButton(clear, Modifier.semantics { contentDescription = label }) {
+                Text(str(R.string.clear_filter))
+            }
         }
     }
 }
