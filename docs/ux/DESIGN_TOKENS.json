@@ -1,0 +1,315 @@
+{
+  "meta": {
+    "project": "AgroLedger",
+    "concept": "A «Поле»",
+    "revision": "D02-1.0",
+    "status": "proposal-for-owner-review",
+    "repoRef": {
+      "branch": "master",
+      "sha": "1fe157937af14d10dd88110bc1aa8413cf2cce85"
+    },
+    "source": "AGRO-UX-01_SPECIFICATION.md D01; Claude handoff",
+    "contrastChecked": "WCAG relative luminance, opaque specified pairs only; not Android device testing"
+  },
+  "dynamicColor": {
+    "default": false,
+    "status": "D02 proposal",
+    "reason": "stable roles and verified contrast; future enabling requires separate verification"
+  },
+  "color": {
+    "light": {
+      "primary": "#2C6A42",
+      "onPrimary": "#FFFFFF",
+      "primaryContainer": "#DCEBD9",
+      "onPrimaryContainer": "#0F2D1A",
+      "secondary": "#4F6354",
+      "onSecondary": "#FFFFFF",
+      "secondaryContainer": "#E2EADF",
+      "onSecondaryContainer": "#1B2B20",
+      "tertiary": "#7A5900",
+      "onTertiary": "#FFFFFF",
+      "tertiaryContainer": "#FFE8B0",
+      "onTertiaryContainer": "#2B1D00",
+      "error": "#A8261D",
+      "onError": "#FFFFFF",
+      "errorContainer": "#FFDAD5",
+      "onErrorContainer": "#410002",
+      "background": "#F6F5EF",
+      "onBackground": "#1D2420",
+      "surface": "#F6F5EF",
+      "onSurface": "#1D2420",
+      "onSurfaceVariant": "#586159",
+      "surfaceContainerLowest": "#FFFFFF",
+      "surfaceContainerLow": "#FBFAF5",
+      "surfaceContainer": "#F0EFE7",
+      "surfaceContainerHigh": "#EAE9E0",
+      "surfaceContainerHighest": "#E4E3DA",
+      "outline": "#707B72",
+      "outlineVariant": "#D5D6CC",
+      "scrim": "#000000",
+      "surfaceDim": "#E4E3DA",
+      "surfaceBright": "#FFFEF8",
+      "surfaceVariant": "#E2EADF",
+      "inverseSurface": "#303831",
+      "inverseOnSurface": "#F2F4EC",
+      "inversePrimary": "#8FD0A0",
+      "surfaceTint": "#2C6A42",
+      "primaryFixed": "#DCEBD9",
+      "primaryFixedDim": "#B8D7B9",
+      "onPrimaryFixed": "#0F2D1A",
+      "onPrimaryFixedVariant": "#214D32",
+      "secondaryFixed": "#E2EADF",
+      "secondaryFixedDim": "#C4D5C5",
+      "onSecondaryFixed": "#1B2B20",
+      "onSecondaryFixedVariant": "#35483A",
+      "tertiaryFixed": "#FFE8B0",
+      "tertiaryFixedDim": "#F0C36A",
+      "onTertiaryFixed": "#2B1D00",
+      "onTertiaryFixedVariant": "#5A4300"
+    },
+    "dark": {
+      "primary": "#8FD0A0",
+      "onPrimary": "#0B1F12",
+      "primaryContainer": "#27382C",
+      "onPrimaryContainer": "#DCEBD9",
+      "secondary": "#B4C8B8",
+      "onSecondary": "#1F3225",
+      "secondaryContainer": "#35483A",
+      "onSecondaryContainer": "#D0E4D4",
+      "tertiary": "#F0C36A",
+      "onTertiary": "#3F2D00",
+      "tertiaryContainer": "#5A4300",
+      "onTertiaryContainer": "#FFE8B0",
+      "error": "#FF9A90",
+      "onError": "#4A0A06",
+      "errorContainer": "#5C1B16",
+      "onErrorContainer": "#FFDAD5",
+      "background": "#101512",
+      "onBackground": "#E6EBE6",
+      "surface": "#101512",
+      "onSurface": "#E6EBE6",
+      "onSurfaceVariant": "#A3ADA5",
+      "surfaceContainerLowest": "#0B0F0D",
+      "surfaceContainerLow": "#151B18",
+      "surfaceContainer": "#1A211D",
+      "surfaceContainerHigh": "#222A25",
+      "surfaceContainerHighest": "#2B342E",
+      "outline": "#929F95",
+      "outlineVariant": "#3A443D",
+      "scrim": "#000000",
+      "surfaceDim": "#101512",
+      "surfaceBright": "#363F38",
+      "surfaceVariant": "#303B33",
+      "inverseSurface": "#E6EBE6",
+      "inverseOnSurface": "#253029",
+      "inversePrimary": "#2C6A42",
+      "surfaceTint": "#8FD0A0",
+      "primaryFixed": "#DCEBD9",
+      "primaryFixedDim": "#B8D7B9",
+      "onPrimaryFixed": "#0F2D1A",
+      "onPrimaryFixedVariant": "#214D32",
+      "secondaryFixed": "#E2EADF",
+      "secondaryFixedDim": "#C4D5C5",
+      "onSecondaryFixed": "#1B2B20",
+      "onSecondaryFixedVariant": "#35483A",
+      "tertiaryFixed": "#FFE8B0",
+      "tertiaryFixedDim": "#F0C36A",
+      "onTertiaryFixed": "#2B1D00",
+      "onTertiaryFixedVariant": "#5A4300"
+    },
+    "semantic": {
+      "light": {
+        "positive": "#1F6B3A",
+        "negative": "#A8261D",
+        "warning": "#805000",
+        "neutral": "#586159",
+        "warningContainer": "#FFE8B0",
+        "onWarningContainer": "#2B1D00",
+        "positiveContainer": "#DCEBD9",
+        "onPositiveContainer": "#0F2D1A"
+      },
+      "dark": {
+        "positive": "#8FD0A0",
+        "negative": "#FF9A90",
+        "warning": "#F0C36A",
+        "neutral": "#A3ADA5",
+        "warningContainer": "#5A4300",
+        "onWarningContainer": "#FFE8B0",
+        "positiveContainer": "#27382C",
+        "onPositiveContainer": "#DCEBD9"
+      },
+      "rule": "Color never alone. Positive/negative are financial signs; no red for neutral mass outflow. Warning and positive containers have separate on-colors."
+    },
+    "contrastReport": {
+      "file": "CONTRAST_REPORT.csv",
+      "pairs": 190,
+      "passed": 190,
+      "failed": 0,
+      "limits": {
+        "text": 4.5,
+        "nonText": 3
+      },
+      "scope": "opaque listed role pairs, not dynamic state layers or device"
+    }
+  },
+  "typography": {
+    "fontFamily": "FontFamily.Default (Roboto/system), no custom font in v1.0",
+    "scale": {
+      "headlineSmall": {
+        "sp": 24,
+        "lh": 32,
+        "w": 400,
+        "ls": 0
+      },
+      "titleLarge": {
+        "sp": 22,
+        "lh": 28,
+        "w": 500,
+        "ls": 0
+      },
+      "titleMedium": {
+        "sp": 16,
+        "lh": 24,
+        "w": 500,
+        "ls": 0.15
+      },
+      "titleSmall": {
+        "sp": 14,
+        "lh": 20,
+        "w": 500,
+        "ls": 0.1
+      },
+      "bodyLarge": {
+        "sp": 16,
+        "lh": 24,
+        "w": 400,
+        "ls": 0.5
+      },
+      "bodyMedium": {
+        "sp": 14,
+        "lh": 20,
+        "w": 400,
+        "ls": 0.25
+      },
+      "bodySmall": {
+        "sp": 12,
+        "lh": 16,
+        "w": 400,
+        "ls": 0.4,
+        "note": "Only supplementary text, never primary control/validation."
+      },
+      "labelLarge": {
+        "sp": 14,
+        "lh": 20,
+        "w": 500,
+        "ls": 0.1
+      },
+      "labelMedium": {
+        "sp": 12,
+        "lh": 16,
+        "w": 500,
+        "ls": 0.5
+      },
+      "labelSmall": {
+        "sp": 12,
+        "lh": 16,
+        "w": 500,
+        "ls": 0.5,
+        "note": "raised from M3 default 11sp: minimum text size is 12sp"
+      }
+    },
+    "numeric": {
+      "numericHero": {
+        "sp": 36,
+        "lh": 44,
+        "w": 700
+      },
+      "numericLarge": {
+        "sp": 22,
+        "lh": 28,
+        "w": 600
+      },
+      "numericBody": {
+        "sp": 16,
+        "lh": 24,
+        "w": 500
+      },
+      "numericSmall": {
+        "sp": 14,
+        "lh": 20,
+        "w": 500
+      },
+      "fontFeatureSettings": "tnum",
+      "overflow": "Move to full-width row; for extreme length use numericLarge role instead of hero without changing user fontScale; break at grouping spaces, currency/unit on own line; never truncate, abbreviate silently or reduce user fontScale. Exact full string in semantics."
+    }
+  },
+  "spacing": {
+    "s1": 4,
+    "s2": 8,
+    "s3": 12,
+    "s4": 16,
+    "s5": 24,
+    "s6": 32,
+    "screenHorizontal": 16,
+    "cardPadding": 16,
+    "listItemMinHeight": 56,
+    "touchTarget": 48,
+    "textFieldMinHeight": 56,
+    "extendedFabHeight": 56,
+    "navigationBarMinHeight": 80
+  },
+  "shape": {
+    "extraSmall": 4,
+    "small": 8,
+    "medium": 12,
+    "large": 16,
+    "extraLarge": 28,
+    "usage": {
+      "card": "medium",
+      "field": "medium",
+      "chip": "small",
+      "badge": "small",
+      "bottomSheet": "extraLarge (top corners)",
+      "dialog": "extraLarge",
+      "fab": "large"
+    }
+  },
+  "elevation": {
+    "level0": 0,
+    "level1": 1,
+    "level3": 3,
+    "usage": {
+      "card": "level0 (tonal: surfaceContainerLowest on surface)",
+      "stickySaveBar": "level1",
+      "fab": "level3"
+    }
+  },
+  "motion": {
+    "short": 100,
+    "medium": 200,
+    "long": 300,
+    "easing": "FastOutSlowInEasing",
+    "reduceMotion": "disable skeleton shimmer and non-essential transitions when animations are off"
+  },
+  "icon": {
+    "default": 24,
+    "inChip": 20,
+    "touchTarget": 48
+  },
+  "accessibility": {
+    "minTouchDp": 48,
+    "textContrastMin": 4.5,
+    "nonTextContrastMin": 3.0,
+    "fontScaleVerify": [
+      1.0,
+      1.5,
+      2.0
+    ],
+    "minWidthDp": 360,
+    "navLabels": "All 4 visible, adapt 4 columns to 2x2 based on measured fit; no icon-only at large font.",
+    "fabLabel": "Always visible text; full-width action when needed.",
+    "metrics": "At most 3 columns; 2 at fontScale >=1.3, 1 at >=1.5; earlier reflow if measured width requires.",
+    "numeric": "Wrap only between grouped digit blocks or before unit; no ellipsis. Use full-width and semantic full value.",
+    "verification": "Browser approximation only; actual Compose font scaling, TalkBack, system insets and IME require Android device."
+  }
+}
