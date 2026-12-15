@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="metric_unavailable">— Нет данных</string>
+    <string name="quantity_equivalent">Эквивалент: %1$s</string>
+</resources>
