@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.agroledger.R
+import com.example.agroledger.feature.harvest.HarvestFake
 import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.repository.*
 import com.example.agroledger.domain.validation.MoneyError
@@ -101,8 +102,127 @@ class ExpensePresentationTest {
             dispatcher.scheduler.runCurrent()
         }
 
-    private fun journal() = JournalViewModel(seasons, store, cycles, categories, expenses, SavedStateHandle())
-        .also { models += it }
+    private val harvest = HarvestDetails(
+        Harvest(item.id, first.id, Long.MAX_VALUE, today, "А", now, now),
+        first.cropId, row.cropName, null, null, a.id, a.name, a.status,
+    )
+    private val harvests = HarvestFake()
+
+    private fun operations(handle: SavedStateHandle = SavedStateHandle(), repository: HarvestRepository = harvests) =
+        JournalViewModel(seasons, store, cycles, categories, expenses, repository, handle).also { models += it }
+
+    private fun journal() = operations().also { it.select(JournalMode.EXPENSES) }
+
+    @Test fun journalSortsDateThenInstantThenKindAndUuidWithDistinctKeys() = runTest(dispatcher) {
+        val older = harvest.copy(harvest = harvest.harvest.copy(id = randomUUID(),
+            date = today.minusDays(1), createdAt = now.plusSeconds(5)))
+        val newer = harvest.copy(harvest = harvest.harvest.copy(id = randomUUID(), createdAt = now.plusNanos(1)))
+        val low = harvest.copy(harvest = harvest.harvest.copy(id = UUID(0, 0)))
+        val high = harvest.copy(harvest = harvest.harvest.copy(id = UUID(-1, -1)))
+        harvests.bySeason.value = HarvestList(listOf(older, harvest, high, newer, low))
+        expenses.list(a.id).value = Result.success(ExpenseList(listOf(row)))
+        val vm = operations()
+        runCurrent()
+        val state = vm.state.value
+        assertEquals(JournalMode.ALL, state.mode)
+        assertEquals(listOf(JournalRow.Collection(newer), JournalRow.Cost(row), JournalRow.Collection(low),
+            JournalRow.Collection(harvest), JournalRow.Collection(high), JournalRow.Collection(older)), state.rows)
+        assertEquals(6, state.rows.distinctBy { it.key }.size)
+    }
+
+    @Test fun sharedFiltersKeepExactTotalsAndRestoreModeWithoutApplyingHiddenExpenseSettings() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val other = first.copy(id = randomUUID())
+        rows.value += other
+        val start = today.minusDays(1)
+        val selling = row.copy(expense = item.copy(id = randomUUID(), date = start, type = ExpenseType.SELLING,
+            categoryId = randomUUID(), amountKopecks = Long.MAX_VALUE))
+        val production = row.copy(expense = item.copy(amountKopecks = Long.MAX_VALUE))
+        val excluded = row.copy(expense = item.copy(id = randomUUID(), date = start.minusDays(1)))
+        expenses.list(a.id).value = Result.success(ExpenseList(listOf(production, selling, excluded)))
+        val earlier = harvest.copy(harvest = harvest.harvest.copy(id = randomUUID(), date = start))
+        val outside = harvest.copy(harvest = harvest.harvest.copy(id = randomUUID(), date = today.plusDays(1)))
+        val different = harvest.copy(harvest = harvest.harvest.copy(id = randomUUID(), cycleId = other.id))
+        harvests.bySeason.value = HarvestList(listOf(outside, different, harvest, earlier))
+        val vm = operations(handle)
+        runCurrent()
+        vm.select(JournalMode.EXPENSES)
+        vm.edit()
+        val filter = ExpenseFilter(a.id, first.id, category.id, item.type, start, today)
+        vm.change(filter)
+        vm.apply()
+        assertEquals(listOf(JournalRow.Cost(production)), vm.state.value.rows)
+        vm.select(JournalMode.ALL)
+        val total = BigInteger("18446744073709551614")
+        assertEquals(total, vm.state.value.expenses.data!!.totals.totalKopecks)
+        assertEquals(total, vm.state.value.harvests.data!!.totalGrams)
+        assertEquals(4, vm.state.value.rows.size)
+        vm.select(JournalMode.HARVEST)
+        val restored = operations(SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) }))
+        runCurrent()
+        assertEquals(JournalMode.HARVEST, restored.state.value.mode)
+        assertEquals(listOf(JournalRow.Collection(harvest), JournalRow.Collection(earlier)), restored.state.value.rows)
+        restored.edit()
+        assertEquals(filter.copy(category = null, type = null), restored.state.value.editing)
+        restored.resetDraft()
+        restored.cancel()
+        assertEquals(total, restored.state.value.harvests.data!!.totalGrams)
+        restored.edit()
+        restored.resetDraft()
+        restored.apply()
+        assertEquals(4, restored.state.value.rows.size)
+        assertFalse(restored.state.value.applied.active)
+        restored.select(JournalMode.ALL)
+        assertEquals(7, restored.state.value.rows.size)
+        restored.select(JournalMode.EXPENSES)
+        assertEquals(filter.copy(cycle = null, from = null, to = null), restored.state.value.applied)
+        restored.reset()
+        assertFalse(restored.state.value.filter.active)
+        assertEquals(3, restored.state.value.rows.size)
+    }
+
+    @Test fun failedHarvestStreamOnSwitchCannotLeakOldSeasonOrPublishPartialTotals() = runTest(dispatcher) {
+        val next = MutableStateFlow<Result<HarvestList>>(Result.failure(IOException()))
+        val repository = object : HarvestRepository by harvests {
+            override fun observeBySeason(seasonId: UUID) =
+                if (seasonId == a.id) harvests.bySeason else next.map { it.getOrThrow() }
+        }
+        harvests.bySeason.value = HarvestList(listOf(harvest))
+        val other = row.copy(expense = item.copy(id = randomUUID(), cycleId = second.id), seasonId = b.id)
+        expenses.list(b.id).value = Result.success(ExpenseList(listOf(other)))
+        val vm = operations(repository = repository)
+        val seen = mutableListOf<JournalState>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.state.toList(seen) }
+        runCurrent()
+        assertEquals(listOf(JournalRow.Collection(harvest)), vm.state.value.rows)
+        vm.edit()
+        vm.change(ExpenseFilter(a.id, first.id))
+        vm.apply()
+        selected.value = b.id
+        runCurrent()
+        assertEquals(0, harvests.bySeason.subscriptionCount.value)
+        assertNull(vm.state.value.filter.cycle)
+        assertTrue(vm.state.value.failed)
+        assertNull(vm.state.value.expenses.data)
+        assertNull(vm.state.value.harvests.data)
+        assertFalse(seen.any { it.season == b && it.rows.isNotEmpty() })
+        vm.select(JournalMode.EXPENSES)
+        assertEquals(listOf(JournalRow.Cost(other)), vm.state.value.rows)
+        vm.select(JournalMode.ALL)
+        assertTrue(vm.state.value.failed)
+        next.value = Result.success(HarvestList(emptyList()))
+        vm.retry()
+        runCurrent()
+        assertEquals(listOf(JournalRow.Cost(other)), vm.state.value.rows)
+        assertEquals(BigInteger.ZERO, vm.state.value.harvests.data!!.totalGrams)
+        expenses.list(b.id).value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(vm.state.value.failed)
+        assertNull(vm.state.value.harvests.data)
+        vm.select(JournalMode.HARVEST)
+        assertTrue(vm.state.value.empty)
+        assertFalse(vm.state.value.failed)
+    }
 
     @Test fun journalSwitchCancelsAndClearsPositionEvenWhenNewSeasonFails() = runTest(dispatcher) {
         expenses.list(a.id).value = Result.success(ExpenseList(listOf(row)))

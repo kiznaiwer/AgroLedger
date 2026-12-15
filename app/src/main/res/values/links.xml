@@ -1,0 +1,4 @@
+<resources>
+    <string name="checking_cycle_harvests">Проверяем сборы позиции…</string>
+    <string name="cycle_harvests_failed">Не удалось проверить сборы. Пока можно изменить только площадь.</string>
+</resources>

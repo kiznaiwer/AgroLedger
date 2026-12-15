@@ -1,0 +1,32 @@
+<resources>
+    <string name="harvest_new">Новый сбор</string>
+    <string name="harvest_edit">Редактирование сбора</string>
+    <string name="harvest_mass">Сколько собрали?</string>
+    <string name="harvest_kg">кг</string>
+    <string name="harvest_t">т</string>
+    <string name="harvest_date">Дата сбора</string>
+    <string name="harvest_comment">Добавить комментарий</string>
+    <string name="harvest_move">Перенести на другую позицию</string>
+    <string name="harvest_positive">Введите массу больше нуля</string>
+    <string name="harvest_format">Введите число, например 2,5</string>
+    <string name="harvest_precision">После запятой допустимо до 3 цифр в кг и до 6 в т</string>
+    <string name="harvest_overflow">Слишком большая масса. Проверьте число и единицу измерения.</string>
+    <string name="harvest_future">Выберите сегодняшнюю или более раннюю дату</string>
+    <string name="harvest_before">Дата завершения не может быть раньше последнего сбора</string>
+    <string name="harvest_same_season">Выберите позицию в том же сезоне</string>
+    <string name="harvest_duplicate">Этот сбор уже сохранён с другими данными. Проверьте журнал.</string>
+    <string name="harvest_after">На выбранной позиции сбор уже завершён. Откройте её карточку и возобновите сбор или измените дату завершения.</string>
+    <string name="harvest_closed">Изменить данные сезона?</string>
+    <string name="harvest_resume_save">Возобновить и сохранить</string>
+    <string name="harvest_reopen_message">Сбор завершён %1$s. Новый сбор от %2$s позже этой даты. При сохранении уборка возобновится.</string>
+    <string name="harvest_zero">Подтвердить нулевой урожай?</string>
+    <string name="harvest_complete_zero">На %1$s сбор будет завершён без урожая.</string>
+    <string name="harvest_move_zero">После переноса на прежней позиции не останется сборов. Дата завершения сохранится.</string>
+    <string name="harvest_delete_zero">Это последний сбор. После удаления дата завершения сохранится.</string>
+    <string name="harvest_loss">Завершение с нулевым урожаем означает полную потерю урожая этой позиции. Затраты на производство считаются убытком.</string>
+    <string name="harvest_delete">Удалить сбор</string>
+    <string name="harvest_delete_question">Удалить сбор без возможности восстановления?</string>
+    <string name="harvest_context_changed">Позиция изменилась или недоступна. Проверьте выбор позиции и сезон.</string>
+    <string name="harvest_conflict">Сбор изменился. Ваш ввод сохранён в форме. Чтобы продолжить, загрузите актуальную запись.</string>
+    <string name="harvest_replace">Ваши изменения будут потеряны. Форма заполнится последними сохранёнными данными сбора.</string>
+</resources>

@@ -1,0 +1,17 @@
+<resources>
+    <string name="details_total">Общий урожай</string>
+    <string name="details_kg">%1$s кг</string>
+    <string name="details_add_harvest">Добавить урожай</string>
+    <string name="details_history">История сборов</string>
+    <string name="details_no_harvest">Сборов пока нет</string>
+    <string name="details_harvest_failed">Не удалось загрузить урожай</string>
+    <string name="details_complete">Сбор завершён</string>
+    <string name="details_date">Дата завершения</string>
+    <string name="details_correct">Исправить дату</string>
+    <string name="details_finish_title">Завершить сбор?</string>
+    <string name="details_reopen">Возобновить сбор</string>
+    <string name="details_resume">Возобновить</string>
+    <string name="details_reopen_title">Возобновить сбор?</string>
+    <string name="details_reopen_body">Дата завершения %1$s будет снята. Все записи о сборах сохранятся.</string>
+    <string name="details_changed">Позиция изменилась. Проверьте данные и повторите действие.</string>
+</resources>

@@ -43,11 +43,14 @@ data class Choices(
     val existing: ProductionCycle?,
 )
 
+data class HarvestLinks(val completed: Boolean, val hasHarvests: Boolean)
+
 data class FormState(
     val draft: Draft? = null,
     val choices: Read<Choices> = Read(),
     val varieties: Read<List<Variety>> = Read(),
     val hasExpenses: Read<Boolean> = Read(),
+    val harvest: Read<HarvestLinks?> = Read(),
     val writing: Boolean = false,
     val pending: Pending? = null,
     val error: Int? = null,
@@ -55,8 +58,10 @@ data class FormState(
     val discard: Boolean = false,
     val finished: Boolean = false,
 ) {
-    val harvestLocked get() = choices.data?.existing?.harvestCompletedOn != null
-    val locked get() = harvestLocked || (draft?.mode == Mode.EDIT && hasExpenses.data != false)
+    val completed get() = choices.data?.existing?.harvestCompletedOn != null || harvest.data?.completed == true
+    val locked get() = draft?.mode == Mode.EDIT && (
+        choices.data?.existing == null || completed || hasExpenses.data != false || harvest.data?.hasHarvests != false
+    )
     val restoreRequired: Boolean get() {
         val row = choices.data?.existing ?: return false
         val d = draft ?: return false
@@ -71,12 +76,13 @@ class CycleFormViewModel @Inject constructor(
     private val crops: CropRepository,
     private val varieties: VarietyRepository,
     private val expenses: ExpenseRepository,
+    private val harvests: HarvestRepository,
     private val handle: SavedStateHandle,
 ) : ViewModel() {
     private val ui = MutableStateFlow(FormState())
     val state = ui.asStateFlow()
     private var reading: Job? = null
-    private var readingExpenses: Job? = null
+    private var readingOperations: Job? = null
     private var readingVarieties: Job? = null
     private lateinit var mode: Mode
     private lateinit var key: UUID
@@ -105,13 +111,18 @@ class CycleFormViewModel @Inject constructor(
     fun retry() {
         if (ui.value.writing || ui.value.finished) return
         if (mode == Mode.EDIT) {
-            readingExpenses?.cancel()
-            readingExpenses = viewModelScope.launch {
-                read { expenses.observeByCycle(key).map { it.items.isNotEmpty() } }.collect { result ->
-                    ui.update { s ->
-                        val next = s.copy(hasExpenses = result)
-                        if (next.restoreRequired) next.copy(pending = null) else next
+            readingOperations?.cancel()
+            ui.update { it.copy(hasExpenses = Read(), harvest = Read(), pending = null) }
+            readingOperations = viewModelScope.launch {
+                val costs = read { expenses.observeByCycle(key).map { it.items.isNotEmpty() } }
+                // A late first harvest clears completion and adds a row in one transaction.
+                val links = read {
+                    harvests.observeCycleSnapshot(key).map { snapshot ->
+                        snapshot?.let { HarvestLinks(it.harvestCompletedOn != null, it.harvests.items.isNotEmpty()) }
                     }
+                }
+                costs.combine(links) { cost, harvest -> cost to harvest }.collect { (cost, harvest) ->
+                    ui.update { it.copy(hasExpenses = cost, harvest = harvest).checkPending() }
                 }
             }
         }
@@ -121,7 +132,7 @@ class CycleFormViewModel @Inject constructor(
                 val record = if (mode == Mode.EDIT) cycles.observeProductionCycleById(key) else flowOf(null)
                 combine(seasons.observeSeasons(), crops.observeCrops(), record, ::Choices)
             }.collect { result ->
-                ui.update { it.copy(choices = result) }
+                ui.update { it.copy(choices = result).checkPending() }
                 val existing = result.data?.existing
                 if (existing != null && ui.value.draft == null) {
                     store(Draft(mode, key, existing.seasonId, existing.cropId, existing.varietyId,
@@ -131,6 +142,13 @@ class CycleFormViewModel @Inject constructor(
             }
         }
         ui.value.draft?.crop?.let { if (readingVarieties == null || ui.value.varieties.failed) loadVarieties(it) }
+    }
+
+    private fun FormState.checkPending(): FormState {
+        if (pending == null) return this
+        return if (choices.data == null || (mode == Mode.EDIT && choices.data.existing == null) || restoreRequired) {
+            copy(pending = null)
+        } else this
     }
 
     private fun loadVarieties(id: UUID) {
@@ -231,7 +249,7 @@ class CycleFormViewModel @Inject constructor(
                         ui.update { it.copy(finished = true) }
                     }
                     is ProductionResult.ConfirmationRequired ->
-                        ui.update { it.copy(pending = Pending(d, accepted, result.missing)) }
+                        ui.update { it.copy(pending = Pending(d, accepted, result.missing)).checkPending() }
                     else -> ui.update { it.copy(error = result.message()) }
                 }
             } catch (e: CancellationException) {

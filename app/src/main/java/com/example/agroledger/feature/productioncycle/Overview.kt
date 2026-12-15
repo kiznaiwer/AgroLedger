@@ -1,6 +1,5 @@
 package com.example.agroledger.feature.productioncycle
 
-import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.agroledger.R
@@ -8,12 +7,10 @@ import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.repository.*
 import com.example.agroledger.domain.validation.*
 import dagger.hilt.android.lifecycle.HiltViewModel
-import java.io.Serializable
 import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
 import java.math.BigInteger
 
 data class Read<T>(val data: T? = null, val loading: Boolean = true, val failed: Boolean = false)
@@ -57,35 +54,6 @@ class OverviewViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, Overview())
 
     fun retry() { reload.value++ }
-}
-
-@HiltViewModel
-class DetailsViewModel @Inject constructor(
-    private val cycles: ProductionCycleRepository,
-    private val expenses: ExpenseRepository,
-) : ViewModel() {
-    private val result = MutableStateFlow(Read<ProductionCycleDetails?>())
-    val state = result.asStateFlow()
-    private var job: kotlinx.coroutines.Job? = null
-
-    private val history = MutableStateFlow(Read<ExpenseList>())
-    val expenseState = history.asStateFlow()
-    private var readingExpenses: kotlinx.coroutines.Job? = null
-
-    fun loadExpenses(id: UUID) {
-        readingExpenses?.cancel()
-        readingExpenses = viewModelScope.launch {
-            read { expenses.observeByCycle(id) }.collect { history.value = it }
-        }
-    }
-
-    fun load(id: UUID) {
-        loadExpenses(id)
-        job?.cancel()
-        job = viewModelScope.launch {
-            read { cycles.observeDetailsById(id) }.collect { result.value = it }
-        }
-    }
 }
 
 internal fun ProductionResult<*>.message(): Int = when (this) {

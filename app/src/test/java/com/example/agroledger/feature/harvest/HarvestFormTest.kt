@@ -1,0 +1,379 @@
+package com.example.agroledger.feature.harvest
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.agroledger.R
+import com.example.agroledger.domain.model.*
+import com.example.agroledger.domain.repository.*
+import com.example.agroledger.domain.validation.*
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.ObjectInputStream
+import java.io.ObjectOutputStream
+import java.time.*
+import java.util.UUID
+import java.util.UUID.randomUUID
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.*
+import org.junit.*
+import org.junit.Assert.*
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HarvestFormTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val models = mutableListOf<ViewModel>()
+    private val clock = Clock.fixed(Instant.EPOCH, ZoneOffset.ofHours(-5))
+    private val now = clock.instant()
+    private val today = LocalDate.now(clock)
+    private val a = Season(randomUUID(), "Весна", today, null, SeasonStatus.ACTIVE, null, now, now)
+    private val b = a.copy(id = randomUUID(), name = "Лето")
+    private val all = MutableStateFlow(listOf(a, b))
+    private val first = ProductionCycle(randomUUID(), a.id, randomUUID(), null, 0, null, now, now)
+    private val second = first.copy(id = randomUUID(), seasonId = b.id)
+    private val rows = MutableStateFlow(listOf(first, second))
+    private val item = Harvest(randomUUID(), first.id, 123, today, "А", now, now)
+    private val row = HarvestDetails(item, first.cropId, "Лук", null, null, a.id, a.name, a.status)
+    private val harvests = HarvestFake().apply {
+        existing.value = row
+        current.value = item
+    }
+    private val seasons = object : SeasonRepository {
+        override fun observeSeasons() = all
+        override fun observeSeasonById(id: UUID) = all.map { list -> list.find { it.id == id } }
+        override suspend fun complete(id: UUID) = error("unexpected")
+        override suspend fun archive(id: UUID) = error("unexpected")
+        override suspend fun create(id: UUID, name: String, startDate: LocalDate, endDate: LocalDate?,
+                                    description: String?) = error("unexpected")
+        override suspend fun update(id: UUID, name: String, startDate: LocalDate, endDate: LocalDate?,
+                                    description: String?) = error("unexpected")
+    }
+    private val cycles = object : ProductionCycleRepository {
+        override suspend fun setHarvestCompletedOn(
+            id: UUID, date: LocalDate?, confirmations: HarvestConfirmations,
+        ) = error("unexpected")
+        override fun observeProductionCycles(seasonId: UUID) = rows.map { list -> list.filter { it.seasonId == seasonId } }
+        override fun observeProductionCycleById(id: UUID) = rows.map { list -> list.find { it.id == id } }
+        override fun observeDetails(seasonId: UUID) = observeProductionCycles(seasonId).map { list ->
+            list.map { ProductionCycleDetails(it, "Лук", null, "Сезон", a.status) }
+        }
+        override fun observeDetailsById(id: UUID) = error("unexpected")
+        override suspend fun create(id: UUID, seasonId: UUID, cropId: UUID, varietyId: UUID?,
+            areaSquareMeters: Long, confirmations: Set<SeasonConfirmation>) = error("unexpected")
+        override suspend fun update(id: UUID, seasonId: UUID, cropId: UUID, varietyId: UUID?,
+            areaSquareMeters: Long, confirmations: Set<SeasonConfirmation>) = error("unexpected")
+    }
+
+    @Before fun setup() = Dispatchers.setMain(dispatcher)
+
+    @After fun cleanup() {
+        models.forEach { it.viewModelScope.cancel() }
+        Dispatchers.resetMain()
+    }
+
+    private fun form(mode: HarvestMode = HarvestMode.CYCLE, owner: UUID = first.id,
+                     handle: SavedStateHandle = SavedStateHandle(), repo: HarvestRepository = harvests) =
+        HarvestFormViewModel(repo, seasons, cycles, { clock }, handle).also {
+            models += it
+            it.start(mode, owner)
+            dispatcher.scheduler.runCurrent()
+        }
+
+    private fun restore(handle: SavedStateHandle): SavedStateHandle {
+        val out = ByteArrayOutputStream()
+        ObjectOutputStream(out).use { it.writeObject(handle.keys().associateWith { key -> handle.get<Any?>(key) }) }
+        @Suppress("UNCHECKED_CAST")
+        return SavedStateHandle(ObjectInputStream(out.toByteArray().inputStream()).use {
+            it.readObject() as Map<String, Any?>
+        })
+    }
+
+    @Test fun fixedCycleNeedsOnlyMassAndConvertsExactly() = runTest(dispatcher) {
+        val vm = form()
+        vm.cycle(second.id)
+        assertEquals(first.id, vm.state.value.draft!!.target!!.cycle)
+        assertEquals(today, vm.state.value.draft!!.date)
+        vm.unit(MassUnit.TONNE)
+        vm.mass("0.0000001")
+        vm.unit(MassUnit.KILOGRAM)
+        assertEquals(MassError.PRECISION, vm.state.value.massError)
+        assertEquals(MassUnit.TONNE, vm.state.value.draft!!.unit)
+        vm.mass("0.000001")
+        vm.unit(MassUnit.KILOGRAM)
+        assertEquals("0,001", vm.state.value.draft!!.mass)
+        vm.unit(MassUnit.TONNE)
+        assertEquals("0,000001", vm.state.value.draft!!.mass)
+        harvests.save = { input, _ ->
+            assertEquals(HarvestInput(vm.state.value.draft!!.id, first.id, 1, today, ""), input)
+            HarvestResult.Success(item)
+        }
+        vm.save()
+        runCurrent()
+        assertTrue(vm.state.value.finished)
+    }
+
+    @Test fun seasonChoiceRejectsOtherSeasonAndChangedCycleContext() = runTest(dispatcher) {
+        val vm = form(HarvestMode.SEASON, a.id)
+        vm.mass("2")
+        vm.cycle(second.id)
+        vm.save()
+        assertEquals(R.string.choose_position, vm.state.value.error)
+        vm.cycle(first.id)
+        assertTrue(vm.state.value.ready)
+        rows.value = listOf(first.copy(cropId = randomUUID()))
+        vm.save()
+        runCurrent()
+        assertFalse(vm.state.value.ready)
+        assertFalse(vm.state.value.finished)
+        assertEquals("2", vm.state.value.draft!!.mass)
+        rows.value = emptyList()
+        runCurrent()
+        assertFalse(vm.state.value.ready)
+    }
+
+    @Test fun stableIdAndSmallDraftSurviveButLargeTextStaysInMemoryAndOwnerIsChecked() {
+        val handle = SavedStateHandle()
+        val vm = form(handle = handle)
+        vm.mass("1")
+        vm.comment("x".repeat(32767))
+        val draft = vm.state.value.draft!!
+        assertEquals(draft, form(handle = restore(handle)).state.value.draft)
+        vm.comment("x".repeat(32768))
+        assertEquals(32768, vm.state.value.draft!!.comment.length)
+        val large = form(handle = restore(handle)).state.value.draft!!
+        assertEquals(draft.id, large.id)
+        assertEquals("", large.comment)
+        assertNotEquals(draft.id, form(owner = second.id, handle = restore(handle)).state.value.draft!!.id)
+        assertNotEquals(draft.id, form(HarvestMode.SEASON, a.id, restore(handle)).state.value.draft!!.id)
+    }
+
+    @Test fun failureRetryAndInFlightLockThenCompletionMarkerPreventDuplicateCreate() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val vm = form(handle = handle)
+        val gate = CompletableDeferred<Unit>()
+        val inputs = mutableListOf<HarvestInput>()
+        harvests.save = { input, _ ->
+            inputs += input
+            if (inputs.size == 1) throw IOException()
+            gate.await()
+            HarvestResult.Success(item)
+        }
+        vm.mass("2")
+        vm.save()
+        runCurrent()
+        assertNotNull(vm.state.value.error)
+        vm.save()
+        runCurrent()
+        vm.save()
+        vm.mass("3")
+        vm.leave()
+        assertTrue(vm.state.value.writing)
+        assertFalse(vm.state.value.finished)
+        assertNull(vm.state.value.discard)
+        assertEquals("2", vm.state.value.draft!!.mass)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(vm.state.value.finished)
+        val restored = form(handle = restore(handle))
+        assertTrue(restored.state.value.finished)
+        assertNull(restored.state.value.draft)
+        assertEquals(2, inputs.size)
+        assertEquals(inputs.first(), inputs.last())
+    }
+
+    @Test fun renewedSeasonAndReopenRequireFreshCallbacksForSameInput() = runTest(dispatcher) {
+        val vm = form()
+        val one = SeasonConfirmation(a.id, SeasonStatus.COMPLETED)
+        val two = one.copy(status = SeasonStatus.ARCHIVED)
+        val calls = mutableListOf<HarvestInput>()
+        harvests.save = { input, c ->
+            calls += input
+            val reopen = ReopenConfirmation(first.copy(harvestCompletedOn = today.minusDays(1)), input)
+            when {
+                c.season == null -> HarvestResult.SeasonRequired(one)
+                c.season == one -> HarvestResult.SeasonRequired(two)
+                c.reopen == null -> HarvestResult.ReopenRequired(reopen)
+                else -> {
+                    assertEquals(HarvestConfirmations(two, reopen), c)
+                    HarvestResult.Success(item)
+                }
+            }
+        }
+        vm.mass("1")
+        vm.save()
+        runCurrent()
+        val old = vm.state.value.pending!!
+        vm.confirm(old)
+        runCurrent()
+        val next = vm.state.value.pending!!
+        vm.confirm(old)
+        vm.cancel(old)
+        assertSame(next, vm.state.value.pending)
+        vm.confirm(next)
+        runCurrent()
+        assertTrue(vm.state.value.pending!!.request is HarvestResult.ReopenRequired)
+        vm.confirm(vm.state.value.pending!!)
+        runCurrent()
+        assertTrue(vm.state.value.finished)
+        assertEquals(4, calls.size)
+        assertEquals(1, calls.distinct().size)
+    }
+
+    @Test fun cancelEditAndProcessRestoreDropAcceptedPermissions() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val vm = form(handle = handle)
+        val pair = SeasonConfirmation(a.id, SeasonStatus.ARCHIVED)
+        val calls = mutableListOf<HarvestConfirmations>()
+        harvests.save = { input, c ->
+            calls += c
+            if (c.season == null) HarvestResult.SeasonRequired(pair)
+            else HarvestResult.ReopenRequired(ReopenConfirmation(first, input))
+        }
+        vm.mass("2")
+        repeat(2) { index ->
+            vm.save()
+            runCurrent()
+            assertEquals(HarvestConfirmations(), calls.last())
+            vm.confirm(vm.state.value.pending!!)
+            runCurrent()
+            val old = vm.state.value.pending!!
+            if (index == 0) vm.cancel(old) else vm.comment("new")
+            vm.confirm(old)
+            assertNull(vm.state.value.pending)
+        }
+        vm.save()
+        runCurrent()
+        assertEquals(HarvestConfirmations(), calls.last())
+        vm.confirm(vm.state.value.pending!!)
+        runCurrent()
+        val restored = form(handle = restore(handle))
+        assertNull(restored.state.value.pending)
+        assertEquals(6, calls.size)
+        restored.save()
+        runCurrent()
+        assertEquals(HarvestConfirmations(), calls.last())
+    }
+
+    @Test fun restoredEditDetectsCommentOnlyChangeIgnoresJoinAndRequiresExplicitReload() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val vm = form(HarvestMode.EDIT, item.id, handle)
+        vm.comment("mine")
+        harvests.existing.value = row.copy(cropName = "Новое имя", seasonStatus = SeasonStatus.ARCHIVED)
+        runCurrent()
+        assertFalse(vm.state.value.conflict)
+        val changed = item.copy(comment = "other")
+        harvests.existing.value = row.copy(harvest = changed)
+        harvests.current.value = changed
+        val restored = form(HarvestMode.EDIT, item.id, restore(handle))
+        assertTrue(restored.state.value.conflict)
+        restored.save()
+        assertFalse(restored.state.value.writing)
+        restored.requestReload()
+        val old = restored.state.value.reload!!
+        restored.cancel(old)
+        restored.requestReload()
+        restored.confirmReload(old)
+        assertEquals("mine", restored.state.value.draft!!.comment)
+        restored.confirmReload(restored.state.value.reload!!)
+        runCurrent()
+        assertEquals("other", restored.state.value.draft!!.comment)
+        assertFalse(restored.state.value.conflict)
+    }
+
+    @Test fun failedReloadAndOrdinaryRetryCannotSilentlyReplaceDraft() = runTest(dispatcher) {
+        var fail = false
+        val repo = object : HarvestRepository by harvests {
+            override fun observeDetailsById(id: UUID): Flow<HarvestDetails?> =
+                if (fail) flow { throw IOException() } else harvests.existing
+        }
+        val vm = form(HarvestMode.EDIT, item.id, repo = repo)
+        vm.mass("3")
+        harvests.existing.value = row.copy(harvest = item.copy(weightGrams = 42))
+        runCurrent()
+        vm.requestReload()
+        fail = true
+        vm.confirmReload(vm.state.value.reload!!)
+        runCurrent()
+        assertTrue(vm.state.value.context.failed)
+        fail = false
+        vm.retry()
+        runCurrent()
+        assertTrue(vm.state.value.conflict)
+        assertEquals("3", vm.state.value.draft!!.mass)
+    }
+
+    @Test fun freshReadStopsStaleUpdateAndDeleteBeforeDelayedObserver() = runTest(dispatcher) {
+        for (delete in listOf(false, true)) {
+            val vm = form(HarvestMode.EDIT, item.id)
+            vm.cycle(second.id)
+            assertEquals(first.id, vm.state.value.draft!!.target!!.cycle)
+            vm.mass("2")
+            if (delete) vm.requestDelete()
+            harvests.current.value = item.copy(comment = "other")
+            if (delete) vm.confirm(vm.state.value.pending!!) else vm.save()
+            runCurrent()
+            assertTrue(vm.state.value.conflict)
+            assertEquals("2", vm.state.value.draft!!.mass)
+            assertNull(vm.state.value.pending)
+        }
+    }
+
+    @Test fun removalConsentCannotAuthorizeMoveAndLateMoveNeverReopens() = runTest(dispatcher) {
+        val target = first.copy(id = randomUUID(), cropId = randomUUID())
+        rows.value += target
+        val vm = form(HarvestMode.EDIT, item.id)
+        val source = first.copy(harvestCompletedOn = today)
+        val delete = ZeroHarvestConfirmation.RemoveLast(source, item, null)
+        val move = delete.copy(moveTo = target.id)
+        var deletes = 0
+        harvests.remove = { id, c ->
+            deletes++
+            assertEquals(item.id, id)
+            assertNull(c.zero)
+            HarvestResult.ZeroHarvestRequired(delete)
+        }
+        vm.requestDelete()
+        vm.confirm(vm.state.value.pending!!)
+        runCurrent()
+        val old = vm.state.value.pending!!
+        vm.cycle(target.id)
+        vm.confirm(old)
+        assertEquals(1, deletes)
+        harvests.save = { input, c ->
+            assertEquals(target.id, input.cycleId)
+            assertNull(c.reopen)
+            when (c.zero) {
+                null -> HarvestResult.ZeroHarvestRequired(move)
+                move -> HarvestResult.Failure(HarvestFailure.AFTER_COMPLETION)
+                else -> error("stale authorization")
+            }
+        }
+        vm.save()
+        runCurrent()
+        vm.confirm(vm.state.value.pending!!)
+        runCurrent()
+        assertEquals(R.string.harvest_after, vm.state.value.error)
+        assertFalse(vm.state.value.finished)
+    }
+
+    @Test fun cancellationReleasesLockAndRepositoryDateErrorIsFieldSpecific() = runTest(dispatcher) {
+        val vm = form()
+        vm.mass("0")
+        vm.save()
+        assertEquals(MassError.ZERO, vm.state.value.massError)
+        vm.mass("1")
+        harvests.save = { _, _ -> throw CancellationException() }
+        vm.save()
+        runCurrent()
+        assertFalse(vm.state.value.writing)
+        assertNull(vm.state.value.error)
+        vm.date(today.plusDays(1))
+        harvests.save = { _, _ -> HarvestResult.Invalid(HarvestFieldError.FUTURE_DATE) }
+        vm.save()
+        runCurrent()
+        assertEquals(R.string.harvest_future, vm.state.value.dateError)
+        assertNull(vm.state.value.massError)
+        assertEquals("1", vm.state.value.draft!!.mass)
+    }
+}

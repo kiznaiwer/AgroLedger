@@ -8,6 +8,7 @@ import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.repository.*
 import com.example.agroledger.domain.validation.*
 import com.example.agroledger.feature.crop.*
+import com.example.agroledger.feature.harvest.HarvestFake
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -34,6 +35,18 @@ class ProductionPresentationTest {
     private val variety = Variety(randomUUID(), crop.id, "А", time, time)
     private val row = ProductionCycle(randomUUID(), first.id, crop.id, variety.id, 1525, null, time, time)
     private val existing = MutableStateFlow(row)
+    private val empty = CycleHarvestSnapshot(row.id, null, HarvestList(emptyList()))
+    private val collected = empty.copy(harvests = HarvestList(listOf(HarvestDetails(
+        Harvest(randomUUID(), row.id, 1000, LocalDate.now(), null, time, time),
+        crop.id, crop.name, variety.id, variety.name, first.id, first.name, first.status,
+    ))))
+    private val snapshots = MutableStateFlow<Result<CycleHarvestSnapshot?>?>(Result.success(empty))
+    private val harvests = object : HarvestRepository by HarvestFake() {
+        override fun observeCycleSnapshot(cycleId: UUID): Flow<CycleHarvestSnapshot?> {
+            check(cycleId == row.id)
+            return snapshots.filterNotNull().map { it.getOrThrow() }
+        }
+    }
     private val writes = mutableListOf<Pair<ProductionCycle, Set<SeasonConfirmation>>>()
     private var answer: suspend () -> ProductionResult<ProductionCycle> = {
         ProductionResult.Success(writes.last().first)
@@ -119,7 +132,7 @@ class ProductionPresentationTest {
     }
 
     private fun form(handle: SavedStateHandle = SavedStateHandle(), edit: Boolean = false) =
-        CycleFormViewModel(cycles, repository, crops, varieties, expenses, handle).also {
+        CycleFormViewModel(cycles, repository, crops, varieties, expenses, harvests, handle).also {
             models += it
             if (edit) it.start(Mode.EDIT, row.id) else it.start(Mode.CREATE, first.id)
             dispatcher.scheduler.runCurrent()
@@ -395,6 +408,107 @@ class ProductionPresentationTest {
         runCurrent()
         assertEquals("Рис новый", names.value.single { it.id == id }.name)
         assertNull(restored.state.value.draft)
+    }
+
+    @Test fun harvestLockCancelsPendingAndRestoresLinksWithoutLosingArea() = runTest(dispatcher) {
+        val vm = form(edit = true)
+        vm.crop(other.id)
+        vm.season(second.id)
+        vm.area("2,1")
+        answer = { ProductionResult.ConfirmationRequired(setOf(SeasonConfirmation(second.id, SeasonStatus.ARCHIVED))) }
+        vm.save()
+        runCurrent()
+        assertNotNull(vm.state.value.pending)
+
+        snapshots.value = Result.success(collected)
+        runCurrent()
+        assertNull(vm.state.value.pending)
+        assertTrue(vm.state.value.restoreRequired)
+        vm.save(true)
+        vm.save()
+        runCurrent()
+        assertEquals(1, writes.size)
+        vm.restoreLinks()
+        vm.season(second.id)
+        vm.crop(other.id)
+        vm.variety(null)
+        assertFalse(vm.state.value.restoreRequired)
+        assertEquals("2,1", vm.state.value.draft!!.area)
+        answer = { ProductionResult.Success(writes.last().first) }
+        vm.save()
+        runCurrent()
+        assertEquals(row.copy(areaSquareMeters = 210), writes.last().first)
+        assertTrue(writes.last().second.isEmpty())
+        assertTrue(vm.state.value.finished)
+    }
+
+    @Test fun lastHarvestUnlocksLinksOnlyAfterAllReasonsDisappear() = runTest(dispatcher) {
+        val vm = form(edit = true)
+        snapshots.value = Result.success(collected)
+        runCurrent()
+        assertTrue(vm.state.value.locked)
+        snapshots.value = Result.success(empty)
+        runCurrent()
+        assertFalse(vm.state.value.locked)
+        val completed = empty.copy(harvestCompletedOn = LocalDate.now())
+        snapshots.value = Result.success(completed)
+        runCurrent()
+        assertTrue(vm.state.value.locked)
+        snapshots.value = Result.success(collected)
+        runCurrent()
+        assertTrue(vm.state.value.locked)
+
+        val item = Expense(randomUUID(), row.id, randomUUID(), ExpenseType.PRODUCTION, 0,
+            LocalDate.now(), null, time, time)
+        val data = expenses.list(row.id)
+        data.value = Result.success(ExpenseList(listOf(ExpenseDetails(item, "Тест", crop.id, crop.name,
+            variety.id, variety.name, first.id, first.name, first.status))))
+        runCurrent()
+        snapshots.value = Result.success(empty)
+        runCurrent()
+        assertTrue(vm.state.value.locked)
+        data.value = Result.success(ExpenseList(emptyList()))
+        runCurrent()
+        assertFalse(vm.state.value.locked)
+        vm.crop(other.id)
+        assertEquals(other.id, vm.state.value.draft!!.crop)
+    }
+
+    @Test fun unknownAndFailedHarvestReadsBlockLinksUntilRetry() = runTest(dispatcher) {
+        snapshots.value = null
+        val vm = form(edit = true)
+        assertTrue(vm.state.value.harvest.loading)
+        vm.crop(other.id)
+        assertEquals(crop.id, vm.state.value.draft!!.crop)
+        snapshots.value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(vm.state.value.harvest.failed)
+        vm.variety(null)
+        vm.area("21")
+        assertEquals(variety.id, vm.state.value.draft!!.variety)
+        snapshots.value = Result.success(empty)
+        vm.retry()
+        assertTrue(vm.state.value.locked)
+        runCurrent()
+        assertFalse(vm.state.value.locked)
+        assertEquals("21", vm.state.value.draft!!.area)
+        assertEquals(1, snapshots.subscriptionCount.value)
+    }
+
+    @Test fun completionDuringSaveInvalidatesLateLinkConfirmation() = runTest(dispatcher) {
+        val vm = form(edit = true)
+        val response = CompletableDeferred<ProductionResult<ProductionCycle>>()
+        answer = { response.await() }
+        vm.season(second.id)
+        vm.save()
+        runCurrent()
+        existing.value = row.copy(harvestCompletedOn = LocalDate.now())
+        runCurrent()
+        response.complete(ProductionResult.ConfirmationRequired(setOf(SeasonConfirmation(first.id, SeasonStatus.ARCHIVED))))
+        runCurrent()
+        assertTrue(vm.state.value.restoreRequired)
+        assertNull(vm.state.value.pending)
+        assertFalse(vm.state.value.writing)
     }
 
     @Test fun expenseLockIsReactiveAndRestoringLinksPreservesArea() = runTest(dispatcher) {

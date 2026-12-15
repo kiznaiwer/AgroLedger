@@ -2,22 +2,27 @@ package com.example.agroledger.feature.productioncycle
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource as str
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.agroledger.R
 import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.validation.*
-import com.example.agroledger.feature.crop.*
-import com.example.agroledger.feature.productioncycle.*
+import com.example.agroledger.feature.expense.DateField
 import com.example.agroledger.feature.expense.expenseHistory
+import com.example.agroledger.feature.expense.HarvestInfo
+import com.example.agroledger.feature.harvest.HarvestPrompt
+import com.example.agroledger.feature.season.displayText
+import com.example.agroledger.R
 import java.util.UUID
 
 @Composable
@@ -112,31 +117,120 @@ fun OverviewScreen(vm: OverviewViewModel, seasons: () -> Unit, catalog: () -> Un
 
 @Composable
 fun DetailsScreen(vm: DetailsViewModel, id: UUID, back: () -> Unit, edit: () -> Unit,
-                  createExpense: () -> Unit, editExpense: (UUID) -> Unit) {
+                  createExpense: () -> Unit, editExpense: (UUID) -> Unit,
+                  createHarvest: () -> Unit, editHarvest: (UUID) -> Unit) {
     LaunchedEffect(id) { vm.load(id) }
-    val s by vm.state.collectAsStateWithLifecycle()
-    val history by vm.expenseState.collectAsStateWithLifecycle()
-    val row = s.data
-    Page(str(R.string.details), back) {
+    val observed by vm.state.collectAsStateWithLifecycle()
+    val s = observed.takeIf { it.owner == id } ?: DetailsState()
+    val row = s.position.data
+    val enabled = !s.writing && s.dialog == null
+    val retry = { vm.load(id, retry = true) }
+    BackHandler(enabled = s.writing) {}
+    Page(str(R.string.details), { if (vm.canNavigate(id)) back() }, enabled) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
             item {
                 when {
-                    s.loading -> CircularProgressIndicator()
-                    s.failed -> Retry({ vm.load(id) })
+                    s.position.loading -> CircularProgressIndicator()
+                    s.position.failed -> Retry(retry)
                     row == null -> ErrorLabel(R.string.missing)
                     else -> {
                         Text(status(row.seasonName, row.seasonStatus))
-                        Position(row)
-                        Button(edit) { Text(str(R.string.season_edit)) }
-                        FilledTonalButton(createExpense) { Text(str(R.string.add_expense)) }
-                        when {
-                            history.loading -> CircularProgressIndicator()
-                            history.failed -> Retry({ vm.loadExpenses(id) }, R.string.expenses_failed)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) { Position(row) }
+                            TextButton(edit, enabled = enabled) { Text(str(R.string.season_edit)) }
                         }
+                        val snapshot = s.snapshot.data
+                        when {
+                            s.snapshot.loading -> CircularProgressIndicator()
+                            s.snapshot.failed -> Retry(retry, R.string.details_harvest_failed)
+                            snapshot == null -> ErrorLabel(R.string.missing)
+                            else -> {
+                                Text(str(R.string.details_total), style = MaterialTheme.typography.titleMedium)
+                                Text(str(R.string.details_kg, MassUnit.KILOGRAM.format(snapshot.harvests.totalGrams)),
+                                    style = MaterialTheme.typography.headlineLarge)
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(createHarvest, enabled = enabled && s.source != null) {
+                                Text(str(R.string.details_add_harvest))
+                            }
+                            FilledTonalButton(createExpense, enabled = enabled) { Text(str(R.string.add_expense)) }
+                        }
+                        if (s.writing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (s.conflict) ErrorLabel(R.string.details_changed)
+                        s.source?.let { CompletionControls(vm, it, enabled) }
                     }
                 }
             }
-            if (row != null) history.data?.let { expenseHistory(it, R.string.no_expenses, editExpense) }
+            if (row != null) {
+                s.snapshot.data?.harvests?.let { list ->
+                    item {
+                        Text(str(R.string.details_history), style = MaterialTheme.typography.titleMedium)
+                        if (list.items.isEmpty()) Text(str(R.string.details_no_harvest))
+                    }
+                    items(list.items, key = { "harvest-" + it.harvest.id }) { entry ->
+                        Card({ editHarvest(entry.harvest.id) }, Modifier.fillMaxWidth(), enabled = enabled) {
+                            Column(Modifier.padding(16.dp)) { HarvestInfo(entry, showPosition = false) }
+                        }
+                    }
+                }
+                item {
+                    when {
+                        s.expenses.loading -> CircularProgressIndicator()
+                        s.expenses.failed -> Retry(retry, R.string.expenses_failed)
+                        else -> HorizontalDivider()
+                    }
+                }
+                s.expenses.data?.let { list ->
+                    expenseHistory(list, R.string.no_expenses) { if (vm.canNavigate(id)) editExpense(it) }
+                }
+            }
+        }
+    }
+    s.dialog?.let { dialog ->
+        key(dialog) { CompletionPrompt(vm, dialog, requireNotNull(row).seasonName) }
+    }
+}
+
+@Composable
+private fun CompletionControls(vm: DetailsViewModel, source: CompletionSource, enabled: Boolean) {
+    val completed = source.completedOn
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .toggleable(completed != null, enabled = enabled, role = Role.Checkbox,
+            onValueChange = { vm.begin(source, reopen = !it) }),
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(completed != null, onCheckedChange = null, enabled = enabled)
+        Text(str(R.string.details_complete), Modifier.padding(start = 12.dp))
+    }
+    if (completed != null) {
+        Text(str(R.string.field, str(R.string.details_date), completed.displayText()))
+        FlowRow {
+            TextButton({ vm.begin(source) }, enabled = enabled) { Text(str(R.string.details_correct)) }
+            TextButton({ vm.begin(source, reopen = true) }, enabled = enabled) {
+                Text(str(R.string.details_reopen))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletionPrompt(vm: DetailsViewModel, dialog: CompletionDialog, season: String) {
+    val accept = { vm.confirm(dialog) }
+    val cancel = { vm.cancel(dialog) }
+    val request = dialog.request
+    when {
+        request != null -> HarvestPrompt(request, season, accept, cancel)
+        dialog.date == null -> Confirm(R.string.details_reopen_title, R.string.details_resume, accept, cancel) {
+            Text(str(R.string.details_reopen_body, requireNotNull(dialog.source.completedOn).displayText()))
+            dialog.error?.let { ErrorLabel(it) }
+        }
+        else -> {
+            val correcting = dialog.source.completedOn != null
+            Confirm(if (correcting) R.string.details_correct else R.string.details_finish_title,
+                if (correcting) R.string.season_save else R.string.season_complete, accept, cancel) {
+                DateField(R.string.details_date, dialog.date) { vm.changeDate(dialog, it) }
+                dialog.error?.let { ErrorLabel(it) }
+            }
         }
     }
 }

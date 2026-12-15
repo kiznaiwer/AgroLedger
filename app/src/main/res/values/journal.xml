@@ -1,0 +1,11 @@
+<resources>
+    <string name="journal_expenses">Расходы</string>
+    <string name="journal_harvest">Урожай</string>
+    <string name="journal_expense">Расход</string>
+    <string name="journal_add">Добавить</string>
+    <string name="journal_choose">Что добавить?</string>
+    <string name="journal_harvest_total">Всего урожая: %1$s кг</string>
+    <string name="journal_dated_mass">%1$s · %2$s кг</string>
+    <string name="journal_empty">Операций пока нет</string>
+    <string name="journal_selected">✓</string>
+</resources>

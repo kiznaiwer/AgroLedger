@@ -41,10 +41,14 @@ fun FormScreen(vm: CycleFormViewModel, mode: Mode, id: UUID, back: () -> Unit) {
     NameDialog(vm.editor)
     if (s.discard) Confirm(R.string.discard, R.string.leave, { vm.leave(true) }, vm::keep)
     s.pending?.let { pending ->
-        Confirm(R.string.confirm, R.string.accept, { vm.save(true) }, vm::cancelConfirmation) {
+        Confirm(R.string.confirm, R.string.accept, {
+            if (vm.state.value.pending === pending) vm.save(true)
+        }, {
+            if (vm.state.value.pending === pending) vm.cancelConfirmation()
+        }) {
             pending.missing.forEach { pair ->
                 val season = choices?.seasons?.find { it.id == pair.seasonId }
-                Text(status(season?.name ?: pair.seasonId.toString(), pair.status))
+                Text(status(season?.name ?: str(R.string.season_error_not_found), pair.status))
             }
         }
     }
@@ -52,7 +56,7 @@ fun FormScreen(vm: CycleFormViewModel, mode: Mode, id: UUID, back: () -> Unit) {
 
 @Composable
 private fun Fields(vm: CycleFormViewModel, s: FormState, data: Choices, d: Draft) {
-    var picker by remember { mutableStateOf<Picker?>(null) }
+    var picker by remember(s.locked) { mutableStateOf<Picker?>(null) }
     val season = data.seasons.find { it.id == d.season }
     val crop = data.crops.find { it.id == d.crop }
     val varieties = s.varieties.data.orEmpty()
@@ -61,8 +65,14 @@ private fun Fields(vm: CycleFormViewModel, s: FormState, data: Choices, d: Draft
     val seasonName = season?.let { status(it.name, it.status) } ?: str(R.string.season_error_not_found)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (s.harvestLocked) Text(str(R.string.locked))
         if (d.mode == Mode.EDIT) {
+            when {
+                s.harvest.loading -> Text(str(R.string.checking_cycle_harvests))
+                s.harvest.failed -> Retry(vm::retry, R.string.cycle_harvests_failed)
+                s.harvest.data == null -> ErrorLabel(R.string.missing)
+                s.completed -> Text(str(R.string.locked))
+                s.harvest.data.hasHarvests -> Text(str(R.string.cycle_has_harvests))
+            }
             when {
                 s.hasExpenses.loading -> Text(str(R.string.checking_expenses))
                 s.hasExpenses.failed -> Retry(vm::retry, R.string.expenses_failed)

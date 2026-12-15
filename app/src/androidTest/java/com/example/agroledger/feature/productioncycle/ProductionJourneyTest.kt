@@ -33,6 +33,14 @@ import com.example.agroledger.domain.repository.ExpenseResult
 import com.example.agroledger.domain.repository.SeasonConfirmation
 import com.example.agroledger.domain.repository.ExpenseRepository
 import com.example.agroledger.domain.repository.ExpenseCategoryRepository
+import com.example.agroledger.data.repository.HarvestRepositoryImpl
+import com.example.agroledger.domain.model.Harvest
+import com.example.agroledger.domain.model.ProductionCycle
+import com.example.agroledger.domain.repository.HarvestConfirmations
+import com.example.agroledger.domain.repository.HarvestInput
+import com.example.agroledger.domain.repository.HarvestRepository
+import com.example.agroledger.domain.repository.HarvestResult
+import java.time.LocalDate
 import java.time.Clock
 import java.io.File
 import java.util.UUID
@@ -85,7 +93,30 @@ class ProductionJourneyTest {
     @BindValue @JvmField val seasons: SeasonRepository = SeasonRepositoryImpl(db)
     @BindValue @JvmField val crops: CropRepository = CropRepositoryImpl(db)
     @BindValue @JvmField val varieties: VarietyRepository = VarietyRepositoryImpl(db)
-    @BindValue @JvmField val cycles: ProductionCycleRepository = ProductionCycleRepositoryImpl(db)
+    private val realHarvests = HarvestRepositoryImpl(db) { clock }
+    private val realCycles = ProductionCycleRepositoryImpl(db) { clock }
+    private val harvestStarted = CompletableDeferred<Unit>()
+    private val completionStarted = CompletableDeferred<Unit>()
+    private var pauseHarvest: CompletableDeferred<Unit>? = null
+    private var pauseCompletion: CompletableDeferred<Unit>? = null
+    private var harvestAttempts = 0
+
+    @BindValue @JvmField val harvests: HarvestRepository = object : HarvestRepository by realHarvests {
+        override suspend fun create(input: HarvestInput, confirmations: HarvestConfirmations): HarvestResult<Harvest> {
+            harvestAttempts++
+            harvestStarted.complete(Unit)
+            pauseHarvest?.await()
+            return realHarvests.create(input, confirmations)
+        }
+    }
+    @BindValue @JvmField val cycles: ProductionCycleRepository = object : ProductionCycleRepository by realCycles {
+        override suspend fun setHarvestCompletedOn(id: UUID, date: LocalDate?, confirmations: HarvestConfirmations):
+            HarvestResult<ProductionCycle> {
+            completionStarted.complete(Unit)
+            pauseCompletion?.await()
+            return realCycles.setHarvestCompletedOn(id, date, confirmations)
+        }
+    }
     @BindValue @JvmField val store: SelectedSeasonStore = object : SelectedSeasonStore by selection {
         override suspend fun selectSeason(id: UUID) {
             started.complete(id)
@@ -303,6 +334,7 @@ class ProductionJourneyTest {
         tap("Сохранить")
         see("Позиции: 1")
         tap("Операции")
+        tap("Расходы")
         see("Расходов пока нет")
         fromJournal("1,23", "Производственный", "Первая запись")
         see("Всего расходов: 1,23 BYN")
@@ -351,6 +383,7 @@ class ProductionJourneyTest {
         tap("Сохранить")
         see("Позиции: 2")
         tap("Операции")
+        tap("Расходы")
         see("Расходов пока нет")
         fromJournal("12,34", "Производственный", "Посадка")
         see("Всего расходов: 12,34 BYN")
@@ -404,6 +437,7 @@ class ProductionJourneyTest {
         see("300 м²")
         tap("Назад")
         tap("Операции")
+        tap("Расходы")
         see("Всего расходов: 18,44 BYN")
         tap("Категории расходов")
         type("Поиск по названию", "Запчасти")
@@ -442,6 +476,7 @@ class ProductionJourneyTest {
         see("Завершённый")
         tap("Назад")
         tap("Операции")
+        tap("Расходы")
         see("Всего расходов: 17,44 BYN")
         fromJournal("0", "Производственный", "Нулевой")
         dialog("Отмена")
@@ -497,5 +532,156 @@ class ProductionJourneyTest {
         }
         see("Всего расходов: 3,14 BYN")
         see("Редактировать")
+    }
+
+    private fun harvestPosition(): UUID {
+        val season = UUID.randomUUID()
+        val cycle = UUID.randomUUID()
+        runBlocking {
+            seasons.create(season, "Поле", LocalDate.now(clock), null, null)
+            selection.selectSeason(season)
+            val crop = crops.observeCrops().first().single { it.name == "Картофель" }
+            cycles.create(cycle, season, crop.id, null, 100)
+        }
+        see("Позиции: 1")
+        return cycle
+    }
+
+    private fun snapshot(id: UUID) = runBlocking { harvests.observeCycleSnapshot(id).first()!! }
+
+    @Test fun harvestFromCardSurvivesRotationLocksLinksAndBlocksBackDuringWrites() {
+        val id = harvestPosition()
+        tap("Без сорта")
+        see("0 кг")
+        tap("Добавить урожай")
+        type("Сколько собрали?", "1,001")
+        tap("т")
+        compose.activityRule.scenario.onActivity {
+            it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
+        compose.waitUntil(15000) {
+            compose.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        }
+        see("0,001001")
+        compose.activityRule.scenario.onActivity {
+            it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        compose.waitUntil(15000) {
+            compose.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+        }
+        tap("Назад")
+        dialog("Продолжить ввод")
+        see("0,001001")
+        val gate = CompletableDeferred<Unit>()
+        compose.runOnIdle { pauseHarvest = gate }
+        tap("Сохранить")
+        try {
+            compose.waitUntil(15000) { harvestStarted.isCompleted }
+            find(hasText("Сохранение…")).assertIsNotEnabled()
+            find(hasText("Сколько собрали?")).assertIsNotEnabled()
+            Espresso.pressBack()
+            compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            see("Новый сбор")
+            assertEquals(1, harvestAttempts)
+        } finally {
+            gate.complete(Unit)
+        }
+        see("1,001 кг")
+        assertEquals(1001L, snapshot(id).harvests.items.single().harvest.weightGrams)
+        tap("Редактировать")
+        see("У позиции есть сборы. Можно изменить только площадь.")
+        find(hasText("Культура: Картофель")).assertIsNotEnabled()
+        type("Площадь", "2")
+        tap("Сохранить")
+        see("200 м²")
+        val finish = CompletableDeferred<Unit>()
+        compose.runOnIdle { pauseCompletion = finish }
+        tap("Сбор завершён")
+        dialog("Завершить")
+        try {
+            compose.waitUntil(15000) { completionStarted.isCompleted }
+            find(hasText("Назад")).assertIsNotEnabled()
+            Espresso.pressBack()
+            compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            see("1,001 кг")
+            assertEquals(null, snapshot(id).harvestCompletedOn)
+        } finally {
+            finish.complete(Unit)
+        }
+        tap("Исправить дату")
+        dialog("Сохранить")
+        tap("Возобновить сбор")
+        dialog("Возобновить")
+        find(hasText("Сбор завершён") and isOff())
+        assertEquals(null, snapshot(id).harvestCompletedOn)
+    }
+
+    @Test fun mixedJournalCreatesEditsAndDeletesLastHarvestAfterConfirmation() {
+        val id = harvestPosition()
+        tap("Операции")
+        tap("Расходы")
+        fromJournal("5,01", "Производственный", "Семена")
+        see("Всего расходов: 5,01 BYN")
+        tap("Все")
+        tap("Добавить")
+        dialog("Урожай")
+        tap("Позиция: Выберите позицию")
+        dialog("Картофель · Без сорта")
+        type("Сколько собрали?", "3")
+        tap("Добавить комментарий")
+        type("Комментарий (необязательно)", "Выкопали")
+        tap("Сохранить")
+        see("Всего урожая: 3 кг")
+        see("Всего расходов: 5,01 BYN")
+        history("Семена")
+        history("Выкопали").performClick()
+        see("Выкопали")
+        type("Сколько собрали?", "4")
+        tap("Сохранить")
+        history("Всего урожая: 4 кг")
+        tap("Урожай")
+        see("Добавить урожай")
+        compose.onNodeWithText("Всего расходов: 5,01 BYN").assertDoesNotExist()
+        runBlocking { assertTrue(cycles.setHarvestCompletedOn(id, LocalDate.now(clock)) is HarvestResult.Success) }
+        history("Выкопали").performClick()
+        tap("Удалить сбор")
+        dialog("Удалить")
+        see("Подтвердить нулевой урожай?")
+        dialog("Отмена")
+        assertEquals(4000L, snapshot(id).harvests.items.single().harvest.weightGrams)
+        tap("Удалить сбор")
+        dialog("Удалить")
+        dialog("Подтвердить")
+        see("Всего урожая: 0 кг")
+        assertEquals(LocalDate.now(clock), snapshot(id).harvestCompletedOn)
+        assertTrue(snapshot(id).harvests.items.isEmpty())
+    }
+
+    @Test fun emptyCompletionAndLateHarvestRequireExplicitConsent() {
+        val id = harvestPosition()
+        tap("Без сорта")
+        tap("Сбор завершён")
+        dialog("Завершить")
+        see("Подтвердить нулевой урожай?")
+        dialog("Подтвердить")
+        see("Возобновить сбор")
+        val yesterday = LocalDate.now(clock).minusDays(1)
+        runBlocking {
+            val result = cycles.setHarvestCompletedOn(id, yesterday) as HarvestResult.ZeroHarvestRequired
+            assertTrue(cycles.setHarvestCompletedOn(id, yesterday,
+                HarvestConfirmations(zero = result.required)) is HarvestResult.Success)
+        }
+        tap("Добавить урожай")
+        type("Сколько собрали?", "2")
+        tap("Сохранить")
+        dialog("Отмена")
+        assertEquals(yesterday, snapshot(id).harvestCompletedOn)
+        assertTrue(snapshot(id).harvests.items.isEmpty())
+        tap("Сохранить")
+        dialog("Возобновить и сохранить")
+        see("2 кг")
+        val saved = snapshot(id)
+        assertEquals(null, saved.harvestCompletedOn)
+        assertEquals(2000L, saved.harvests.items.single().harvest.weightGrams)
     }
 }
