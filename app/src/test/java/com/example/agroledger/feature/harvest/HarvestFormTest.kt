@@ -148,6 +148,54 @@ class HarvestFormTest {
         assertNotEquals(draft.id, form(HarvestMode.SEASON, a.id, restore(handle)).state.value.draft!!.id)
     }
 
+    @Test fun largeCycleDraftRestoresOriginalContextWithoutMassOrComment() {
+        val cycle = first.copy(varietyId = randomUUID())
+        rows.value = listOf(cycle)
+        val handle = SavedStateHandle()
+        val vm = form(handle = handle)
+        vm.date(today.minusDays(3))
+        vm.unit(MassUnit.TONNE)
+        vm.mass("1,25")
+        vm.comment("x".repeat(32768))
+
+        val original = vm.state.value.draft!!
+        assertTrue(original.large)
+        assertEquals(HarvestTarget(cycle), original.target)
+        val restored = form(handle = restore(handle)).state.value.draft!!
+        assertEquals(original.copy(mass = "", comment = ""), restored)
+        assertEquals("1,25", vm.state.value.draft!!.mass)
+        assertEquals(32768, vm.state.value.draft!!.comment.length)
+    }
+
+    @Test fun largeCycleDraftBlocksCreateAfterSeasonOrCropChange() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val vm = form(handle = handle)
+        vm.mass("1")
+        vm.comment("x".repeat(32768))
+        val original = vm.state.value.draft!!
+        vm.viewModelScope.cancel()
+        var creates = 0
+        harvests.save = { _, _ ->
+            creates++
+            HarvestResult.Success(item)
+        }
+
+        for (changed in listOf(first.copy(seasonId = b.id), first.copy(cropId = randomUUID()))) {
+            rows.value = listOf(changed)
+            val restored = form(handle = restore(handle))
+            restored.mass("2")
+            restored.save()
+            runCurrent()
+
+            val state = restored.state.value
+            assertEquals(original.copy(mass = "2", comment = ""), state.draft)
+            assertFalse(state.context.data!!.valid(original))
+            assertFalse(state.ready)
+            assertFalse(state.finished)
+            assertEquals(0, creates)
+        }
+    }
+
     @Test fun failureRetryAndInFlightLockThenCompletionMarkerPreventDuplicateCreate() = runTest(dispatcher) {
         val handle = SavedStateHandle()
         val vm = form(handle = handle)

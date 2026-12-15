@@ -155,7 +155,11 @@ class HarvestFormViewModel @Inject constructor(
     private fun persist(d: HarvestDraft) {
         handle["harvestRoute"] = route
         handle["harvestId"] = d.id
-        handle["harvest"] = d.takeUnless { it.large }
+        handle["harvest"] = when {
+            !d.large -> d
+            d.mode == HarvestMode.CYCLE -> d.copy(mass = "", comment = "")
+            else -> null
+        }
     }
 
     fun retry() = observe()
