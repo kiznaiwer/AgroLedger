@@ -7,6 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.example.agroledger.data.local.AgroLedgerDatabase
 import com.example.agroledger.data.local.MIGRATION_1_2
 import com.example.agroledger.data.local.MIGRATION_2_3
+import com.example.agroledger.data.local.MIGRATION_3_4
 import com.example.agroledger.data.local.catalogCallback
 import com.example.agroledger.domain.model.Season
 import com.example.agroledger.domain.model.SeasonStatus
@@ -40,7 +41,7 @@ class ProductionMigrationTest {
 
     private suspend fun <T> open(name: String, block: suspend (AgroLedgerDatabase) -> T): T {
         val db = Room.databaseBuilder(context, AgroLedgerDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .addCallback(catalogCallback)
             .build()
         return try {

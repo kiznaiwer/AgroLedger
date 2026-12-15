@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import com.example.agroledger.data.local.MIGRATION_1_2
 import com.example.agroledger.data.local.MIGRATION_2_3
+import com.example.agroledger.data.local.MIGRATION_3_4
+import com.example.agroledger.data.repository.HarvestRepositoryImpl
+import com.example.agroledger.domain.repository.HarvestRepository
 import com.example.agroledger.data.local.catalogCallback
 import com.example.agroledger.data.repository.ExpenseCategoryRepositoryImpl
 import com.example.agroledger.data.repository.ExpenseRepositoryImpl
@@ -54,6 +57,9 @@ abstract class SeasonDataModule {
     @Binds
     abstract fun bindExpenseCategoryRepository(implementation: ExpenseCategoryRepositoryImpl): ExpenseCategoryRepository
 
+    @Binds
+    abstract fun bindHarvestRepository(implementation: HarvestRepositoryImpl): HarvestRepository
+
     companion object {
         @Provides
         fun provideClock(): Clock = Clock.systemDefaultZone()
@@ -62,7 +68,7 @@ abstract class SeasonDataModule {
         @Singleton
         fun provideDatabase(@ApplicationContext context: Context): AgroLedgerDatabase =
             Room.databaseBuilder(context, AgroLedgerDatabase::class.java, "agroledger.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .addCallback(catalogCallback)
                 .build()
     }

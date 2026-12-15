@@ -55,6 +55,9 @@ class ProductionPresentationTest {
                                    description: String?) = error("unexpected")
     }
     private val cycles = object : ProductionCycleRepository {
+        override suspend fun setHarvestCompletedOn(
+            id: UUID, date: LocalDate?, confirmations: HarvestConfirmations,
+        ) = error("unexpected")
         override fun observeProductionCycles(seasonId: UUID) = observeDetails(seasonId).map { list -> list.map { it.cycle } }
         override fun observeProductionCycleById(id: UUID) = existing.map { it.takeIf { it.id == id } }
         override fun observeDetails(seasonId: UUID) = rows.map {

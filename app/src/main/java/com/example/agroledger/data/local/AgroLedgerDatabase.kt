@@ -7,13 +7,14 @@ import androidx.room.TypeConverters
 @Database(
     entities = [
         SeasonEntity::class, CropEntity::class, VarietyEntity::class, ProductionCycleEntity::class,
-        ExpenseCategoryEntity::class, ExpenseEntity::class,
+        ExpenseCategoryEntity::class, ExpenseEntity::class, HarvestEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(SeasonConverters::class)
 abstract class AgroLedgerDatabase : RoomDatabase() {
+    abstract fun harvestDao(): HarvestDao
     abstract fun expenseDao(): ExpenseDao
     abstract fun expenseCategoryDao(): ExpenseCategoryDao
     abstract fun seasonDao(): SeasonDao

@@ -10,13 +10,17 @@ import com.example.agroledger.domain.repository.ProductionFailure.*
 import com.example.agroledger.domain.repository.ProductionResult.*
 import com.example.agroledger.domain.validation.isValidArea
 import com.example.agroledger.domain.model.SeasonStatus
-import java.time.Instant
+import com.example.agroledger.domain.validation.validateCompletion
+import java.time.Clock
+import java.time.LocalDate
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Provider
 import kotlinx.coroutines.flow.map
 
 class ProductionCycleRepositoryImpl @Inject constructor(
     private val database: AgroLedgerDatabase,
+    private val clocks: Provider<Clock> = Provider { Clock.systemDefaultZone() },
 ) : ProductionCycleRepository {
     private val dao = database.productionCycleDao()
 
@@ -31,6 +35,29 @@ class ProductionCycleRepositoryImpl @Inject constructor(
 
     override fun observeDetailsById(id: UUID) =
         dao.observeDetailsById(id).map { it?.toDomain() }
+
+    override suspend fun setHarvestCompletedOn(
+        id: UUID,
+        date: LocalDate?,
+        confirmations: HarvestConfirmations,
+    ): HarvestResult<ProductionCycle> = database.withTransaction {
+        val cycle = dao.findById(id)
+            ?: return@withTransaction HarvestResult.Failure(HarvestFailure.CYCLE_NOT_FOUND)
+        database.checkHarvestSeason(cycle.seasonId, confirmations)?.let { return@withTransaction it }
+        val clock = clocks.get()
+        if (date != null) {
+            val latest = database.harvestDao().latestDate(id)
+            validateCompletion(date, latest, clock)?.let { return@withTransaction HarvestResult.Invalid(it) }
+            if (latest == null && date != cycle.harvestCompletedOn) {
+                val required = ZeroHarvestConfirmation.Complete(cycle.toDomain(), date)
+                if (confirmations.zero != required) return@withTransaction HarvestResult.ZeroHarvestRequired(required)
+            }
+        }
+        if (date == cycle.harvestCompletedOn) return@withTransaction HarvestResult.Success(cycle.toDomain())
+        val changed = cycle.copy(harvestCompletedOn = date, updatedAt = clock.instant())
+        dao.update(changed)
+        HarvestResult.Success(changed.toDomain())
+    }
 
     override suspend fun create(
         id: UUID,
@@ -74,6 +101,9 @@ class ProductionCycleRepositoryImpl @Inject constructor(
             if (!sameLinks && database.expenseDao().existsForCycle(id)) {
                 return@withTransaction Failure(HAS_EXPENSES)
             }
+            if (!sameLinks && database.harvestDao().existsForCycle(id)) {
+                return@withTransaction Failure(HAS_HARVESTS)
+            }
         }
         if (!isValidArea(areaSquareMeters)) return@withTransaction Invalid(ProductionFieldError.NEGATIVE_AREA)
         if (database.cropDao().findById(cropId) == null) return@withTransaction Failure(CROP_NOT_FOUND)
@@ -97,7 +127,7 @@ class ProductionCycleRepositoryImpl @Inject constructor(
         val missing = required - confirmations
         if (missing.isNotEmpty()) return@withTransaction ConfirmationRequired(missing)
 
-        val now = Instant.now()
+        val now = clocks.get().instant()
         val entity = ProductionCycleEntity(
             id, seasonId, cropId, varietyId, areaSquareMeters,
             harvestCompletedOn = old?.harvestCompletedOn,

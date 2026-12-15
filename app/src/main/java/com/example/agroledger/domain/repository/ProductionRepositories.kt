@@ -1,6 +1,7 @@
 package com.example.agroledger.domain.repository
 
 import com.example.agroledger.domain.model.*
+import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 
@@ -8,7 +9,7 @@ data class SeasonConfirmation(val seasonId: UUID, val status: SeasonStatus)
 
 enum class ProductionFailure {
     NOT_FOUND, UUID_CONFLICT, DUPLICATE_NAME, DUPLICATE_CYCLE,
-    SEASON_NOT_FOUND, CROP_NOT_FOUND, VARIETY_NOT_FOUND, WRONG_CROP, HARVEST_COMPLETED, HAS_EXPENSES,
+    SEASON_NOT_FOUND, CROP_NOT_FOUND, VARIETY_NOT_FOUND, WRONG_CROP, HARVEST_COMPLETED, HAS_EXPENSES, HAS_HARVESTS,
 }
 
 enum class ProductionFieldError { NAME_BLANK, NEGATIVE_AREA }
@@ -39,6 +40,13 @@ interface VarietyRepository {
 }
 
 interface ProductionCycleRepository {
+    /** A date completes the harvest or changes its completion date. Null reopens it. */
+    suspend fun setHarvestCompletedOn(
+        id: UUID,
+        date: LocalDate?,
+        confirmations: HarvestConfirmations = HarvestConfirmations(),
+    ): HarvestResult<ProductionCycle>
+
     fun observeProductionCycles(seasonId: UUID): Flow<List<ProductionCycle>>
     fun observeProductionCycleById(id: UUID): Flow<ProductionCycle?>
     fun observeDetails(seasonId: UUID): Flow<List<ProductionCycleDetails>>
