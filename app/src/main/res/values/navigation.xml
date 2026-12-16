@@ -1,0 +1,7 @@
+<resources>
+    <string name="nav_overview">Обзор</string>
+    <string name="nav_journal">Журнал</string>
+    <string name="nav_menu">Хозяйство</string>
+    <string name="nav_add">+ Операция</string>
+    <string name="nav_to_crops">Перейти к культурам</string>
+</resources>

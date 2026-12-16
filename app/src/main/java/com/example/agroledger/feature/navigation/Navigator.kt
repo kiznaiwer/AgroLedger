@@ -1,0 +1,87 @@
+package com.example.agroledger.feature.navigation
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import androidx.navigation3.runtime.NavKey
+import com.example.agroledger.feature.expense.JournalMode
+import java.util.UUID
+
+internal enum class Section { Overview, Crops, Journal }
+
+// Identities, including a new identity for A -> B -> A, belong to this composition only.
+internal class RootOwner(val section: Section)
+internal class Panel(val seasonId: UUID? = null, val mode: JournalMode? = null)
+internal class EntryOwner(val visit: Visit, val model: ViewModel?, onBack: (EntryOwner) -> Unit) {
+    val back: () -> Unit = { onBack(this) }
+}
+
+internal class Navigator(
+    private val stack: MutableList<NavKey>,
+    initial: Section = Section.Overview,
+) {
+    var root by mutableStateOf(RootOwner(initial))
+        private set
+    var panel by mutableStateOf<Panel?>(null)
+        private set
+
+    private val owners = mutableMapOf<String, EntryOwner>()
+    private var disposed = false
+
+    fun dispose() {
+        disposed = true
+        owners.clear()
+    }
+
+    fun active(owner: RootOwner) = !disposed && stack.last() === Home && root === owner
+
+    fun select(owner: RootOwner, section: Section) {
+        if (active(owner) && panel == null && section != owner.section) root = RootOwner(section)
+    }
+
+    fun show(owner: RootOwner, next: Panel) {
+        if (active(owner) && panel == null) panel = next
+    }
+
+    fun dismiss(owner: RootOwner, current: Panel): Boolean {
+        if (!active(owner) || panel !== current) return false
+        panel = null
+        return true
+    }
+
+    fun open(owner: RootOwner, route: NavKey, from: Panel? = null) {
+        if (!active(owner) || panel !== from) return
+        panel = null
+        root = RootOwner(owner.section)
+        stack.add(Visit(route))
+    }
+
+    fun attach(owner: EntryOwner) {
+        owners[owner.visit.id] = owner
+    }
+
+    fun detach(owner: EntryOwner) {
+        if (owners[owner.visit.id] === owner) owners.remove(owner.visit.id)
+    }
+
+    fun activeVisit(visit: Visit) = !disposed && stack.last() === visit
+
+    fun active(owner: EntryOwner) = activeVisit(owner.visit) &&
+        owners[owner.visit.id] === owner
+
+    fun open(owner: EntryOwner, route: NavKey) {
+        if (active(owner) && route != owner.visit.route) stack.add(Visit(route))
+    }
+
+    fun back(visit: NavKey) {
+        if (visit is Visit && stack.last() === visit) owners[visit.id]?.let { if (active(it)) it.back() }
+    }
+
+    fun pop(owner: EntryOwner, completed: ViewModel? = null) {
+        if (!active(owner) || stack.size <= 1) return
+        if (completed != null && completed !== owner.model) return
+        stack.removeAt(stack.lastIndex)
+        if (stack.last() === Home) root = RootOwner(root.section)
+    }
+}

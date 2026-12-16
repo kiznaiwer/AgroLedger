@@ -2,10 +2,12 @@ package com.example.agroledger.feature.navigation
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.ViewModel
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
@@ -16,14 +18,13 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.example.agroledger.R
 import com.example.agroledger.feature.crop.CatalogScreen
+import com.example.agroledger.feature.crop.CatalogViewModel
 import com.example.agroledger.feature.expense.*
 import com.example.agroledger.feature.harvest.*
 import com.example.agroledger.feature.productioncycle.*
 import com.example.agroledger.feature.season.SeasonScreen
-import com.example.agroledger.feature.season.SeasonUiState
 import com.example.agroledger.feature.season.SeasonViewModel
 import java.util.UUID
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
 
 @Serializable data object Operations : NavKey
@@ -39,162 +40,129 @@ import kotlinx.serialization.Serializable
 @Serializable data class Edit(val cycleId: String) : NavKey
 
 @Composable
-private fun WithId(raw: String, back: () -> Unit, content: @Composable (UUID) -> Unit) {
-    val id = runCatching { UUID.fromString(raw) }.getOrNull()?.takeIf { it.toString() == raw }
-    if (id == null) Page(androidx.compose.ui.res.stringResource(R.string.missing), back) {}
-    else content(id)
-}
-
-@Composable
 fun AgroLedgerApp() {
     val stack = rememberNavBackStack(Home)
-    var seasonState by remember { mutableStateOf<StateFlow<SeasonUiState>?>(null) }
-
-    val forms = remember { mutableMapOf<ExpenseRoute, ExpenseFormViewModel>() }
-    val harvestForms = remember { mutableMapOf<HarvestRoute, HarvestFormViewModel>() }
-    val cards = remember { mutableMapOf<Details, DetailsViewModel>() }
-    var journal by remember { mutableStateOf<JournalViewModel?>(null) }
-    var directory by remember { mutableStateOf<CategoriesViewModel?>(null) }
-
-    // An outgoing entry can still receive callbacks during its exit transition.
-    fun pop(key: NavKey, completed: androidx.lifecycle.ViewModel? = null) {
-        if (stack.size <= 1 || stack.last() !== key) return
-        // A gesture may have started before the write or before BackHandler recomposed.
-        if (key == Seasons && seasonState?.value?.isWriting != false) return
-        if (key == Categories) {
-            val vm = directory ?: return
-            if (vm.editor.state.value.draft != null) return
-        }
-        if (key is Details) {
-            val id = runCatching { UUID.fromString(key.cycleId) }.getOrNull()
-            if (id?.toString() == key.cycleId && id != null && cards[key]?.canNavigate(id) != true) return
-        }
-        if (key is HarvestRoute) {
-            val vm = harvestForms[key]
-            if (vm == null) {
-                if (runCatching { UUID.fromString(key.owner).toString() }.getOrNull() == key.owner) return
-            } else {
-                if (vm.state.value.writing) return
-                if (completed == null) {
-                    vm.leave()
-                    return
-                }
-                if (vm !== completed || !vm.state.value.finished) return
-            }
-        }
-        if (key is ExpenseRoute) {
-            val vm = forms[key]
-            if (vm == null) {
-                if (runCatching { UUID.fromString(key.owner).toString() }.getOrNull() == key.owner) return
-            } else {
-                if (vm.editor.state.value.draft != null || vm.state.value.writing) return
-                if (completed == null) {
-                    vm.leave()
-                    return
-                }
-                if (completed !== vm || !vm.state.value.finished) return
-            }
-        }
-        stack.removeAt(stack.lastIndex)
-    }
-    fun open(from: NavKey, key: NavKey) {
-        if (stack.last() === from && from != key) stack.add(key)
-    }
+    val navigation = rememberSaveable(saver = Saver<Navigator, String>(
+        save = { it.root.section.name },
+        restore = { Navigator(stack, Section.valueOf(it)) },
+    )) { Navigator(stack) }
+    DisposableEffect(navigation) { onDispose(navigation::dispose) }
     val displayed = stack.last()
     NavDisplay(
         backStack = stack,
-        onBack = { pop(displayed) },
+        onBack = { navigation.back(displayed) },
         entryDecorators = listOf(
             rememberSaveableStateHolderNavEntryDecorator(),
             rememberViewModelStoreNavEntryDecorator(),
         ),
         entryProvider = entryProvider {
             entry<Home> {
-                OverviewScreen(hiltViewModel(), { open(Home, Seasons) }, { open(Home, Catalog) },
-                    { open(Home, Create(it.toString())) }, { open(Home, Details(it.toString())) },
-                    { open(Home, Operations) })
+                RootShell(navigation, hiltViewModel(), hiltViewModel())
             }
-            entry<Seasons> {
-                val vm = hiltViewModel<SeasonViewModel>()
-                DisposableEffect(vm) {
-                    seasonState = vm.uiState
-                    onDispose { if (seasonState === vm.uiState) seasonState = null }
-                }
-                val state by vm.uiState.collectAsStateWithLifecycle()
-                SeasonScreen(state, vm::onAction, onBack = { pop(Seasons) })
-            }
-            entry<Catalog> {
-                CatalogScreen(hiltViewModel(), null, { pop(Catalog) }) { open(Catalog, Varieties(it.toString())) }
-            }
-            entry<Varieties> { key ->
-                WithId(key.cropId, { pop(key) }) { CatalogScreen(hiltViewModel(), it, { pop(key) }) {} }
-            }
-            entry<Details> { key ->
-                WithId(key.cycleId, { pop(key) }) { id ->
-                    val vm = hiltViewModel<DetailsViewModel>()
-                    DisposableEffect(vm) {
-                        cards[key] = vm
-                        onDispose { if (cards[key] === vm) cards.remove(key) }
-                    }
-                    val navigate: (NavKey) -> Unit = {
-                        if (cards[key] === vm && vm.canNavigate(id)) open(key, it)
-                    }
-                    DetailsScreen(vm, id, { if (cards[key] === vm) pop(key) },
-                        { navigate(Edit(key.cycleId)) },
-                        { navigate(ExpenseRoute(ExpenseMode.CYCLE, key.cycleId)) },
-                        { navigate(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
-                        { navigate(HarvestRoute(HarvestMode.CYCLE, key.cycleId)) },
-                        { navigate(HarvestRoute(HarvestMode.EDIT, it.toString())) })
-                }
-            }
-            entry<Operations> {
-                val vm = hiltViewModel<JournalViewModel>()
-                DisposableEffect(vm) {
-                    journal = vm
-                    onDispose { if (journal === vm) journal = null }
-                }
-                val navigate: (NavKey) -> Unit = { if (journal === vm) open(Operations, it) }
-                JournalScreen(vm, { if (journal === vm) pop(Operations) }, { navigate(Categories) },
-                    { navigate(ExpenseRoute(ExpenseMode.SEASON, it.toString())) },
-                    { navigate(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
-                    { navigate(HarvestRoute(HarvestMode.SEASON, it.toString())) },
-                    { navigate(HarvestRoute(HarvestMode.EDIT, it.toString())) })
-            }
-            entry<HarvestRoute> { key ->
-                WithId(key.owner, { pop(key) }) { owner ->
-                    val vm = hiltViewModel<HarvestFormViewModel>()
-                    DisposableEffect(vm) {
-                        harvestForms[key] = vm
-                        onDispose { if (harvestForms[key] === vm) harvestForms.remove(key) }
-                    }
-                    HarvestScreen(vm, key.mode, owner,
-                        { if (harvestForms[key] === vm) pop(key) }, { pop(key, vm) })
-                }
-            }
-            entry<Categories> {
-                val vm = hiltViewModel<CategoriesViewModel>()
-                DisposableEffect(vm) {
-                    directory = vm
-                    onDispose { if (directory === vm) directory = null }
-                }
-                CategoriesScreen(vm) { pop(Categories) }
-            }
-            entry<ExpenseRoute> { key ->
-                WithId(key.owner, { pop(key) }) { owner ->
-                    val vm = hiltViewModel<ExpenseFormViewModel>()
-                    DisposableEffect(vm) {
-                        forms[key] = vm
-                        onDispose { if (forms[key] === vm) forms.remove(key) }
-                    }
-                    ExpenseScreen(vm, key.mode, owner, { pop(key) }, { pop(key, vm) })
-                }
-            }
-            entry<Create> { key ->
-                WithId(key.seasonId, { pop(key) }) { FormScreen(hiltViewModel(), Mode.CREATE, it) { pop(key) } }
-            }
-            entry<Edit> { key ->
-                WithId(key.cycleId, { pop(key) }) { FormScreen(hiltViewModel(), Mode.EDIT, it) { pop(key) } }
+            entry<Visit>(clazzContentKey = { it.id }) { visit ->
+                Destination(navigation, visit)
             }
         },
     )
+}
+
+// A callback must own both the visible visit and the current VM registration. The checks
+// below run at dispatch, even if a gesture started before a write or an editor opened.
+@Composable
+private fun Navigator.bind(visit: Visit, model: ViewModel?, back: (EntryOwner) -> Unit): EntryOwner {
+    val owner = remember(visit, model) { EntryOwner(visit, model, back) }
+    DisposableEffect(owner) {
+        attach(owner)
+        onDispose { detach(owner) }
+    }
+    BackHandler(enabled = activeVisit(visit)) { if (active(owner)) owner.back() }
+    return owner
+}
+
+private fun String.canonicalId() = runCatching { UUID.fromString(this) }.getOrNull()
+    ?.takeIf { it.toString() == this }
+
+@Composable
+private fun Destination(nav: Navigator, visit: Visit) {
+    val route = visit.route
+    val raw = when (route) {
+        is Details -> route.cycleId
+        is Edit -> route.cycleId
+        is Create -> route.seasonId
+        is Varieties -> route.cropId
+        is ExpenseRoute -> route.owner
+        is HarvestRoute -> route.owner
+        else -> null
+    }
+    val id = raw?.canonicalId()
+    if (raw != null && id == null) {
+        val owner = nav.bind(visit, null) { nav.pop(it) }
+        Page(androidx.compose.ui.res.stringResource(R.string.missing), owner.back) {}
+        return
+    }
+
+    when (route) {
+        Seasons -> {
+            val vm = hiltViewModel<SeasonViewModel>()
+            val owner = nav.bind(visit, vm) { if (!vm.uiState.value.isWriting) nav.pop(it) }
+            val state by vm.uiState.collectAsStateWithLifecycle()
+            SeasonScreen(state, vm::onAction, onBack = owner.back)
+        }
+        Categories -> {
+            val vm = hiltViewModel<CategoriesViewModel>()
+            val owner = nav.bind(visit, vm) { if (vm.editor.state.value.draft == null) nav.pop(it) }
+            CategoriesScreen(vm, owner.back)
+        }
+        Catalog, is Varieties -> {
+            val vm = hiltViewModel<CatalogViewModel>()
+            val owner = nav.bind(visit, vm) { if (vm.editor.state.value.draft == null) nav.pop(it) }
+            CatalogScreen(vm, id, owner.back) {
+                if (route == Catalog && vm.editor.state.value.draft == null) nav.open(owner, Varieties(it.toString()))
+            }
+        }
+        is Details -> {
+            requireNotNull(id)
+            val vm = hiltViewModel<DetailsViewModel>()
+            val owner = nav.bind(visit, vm) { if (vm.canNavigate(id)) nav.pop(it) }
+            fun navigate(target: NavKey) {
+                if (vm.canNavigate(id)) nav.open(owner, target)
+            }
+            DetailsScreen(vm, id, owner.back,
+                { navigate(Edit(route.cycleId)) },
+                { navigate(ExpenseRoute(ExpenseMode.CYCLE, route.cycleId)) },
+                { navigate(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
+                { navigate(HarvestRoute(HarvestMode.CYCLE, route.cycleId)) },
+                { navigate(HarvestRoute(HarvestMode.EDIT, it.toString())) })
+        }
+        is HarvestRoute -> {
+            val vm = hiltViewModel<HarvestFormViewModel>()
+            val owner = nav.bind(visit, vm) {
+                if (nav.active(it) && !vm.state.value.writing) vm.leave()
+            }
+            HarvestScreen(vm, route.mode, requireNotNull(id), owner.back) {
+                val state = vm.state.value
+                if (state.finished && !state.writing) nav.pop(owner, vm)
+            }
+        }
+        is ExpenseRoute -> {
+            val vm = hiltViewModel<ExpenseFormViewModel>()
+            val owner = nav.bind(visit, vm) {
+                if (nav.active(it) && !vm.state.value.writing && vm.editor.state.value.draft == null) vm.leave()
+            }
+            ExpenseScreen(vm, route.mode, requireNotNull(id), owner.back) {
+                val state = vm.state.value
+                if (state.finished && !state.writing && vm.editor.state.value.draft == null) nav.pop(owner, vm)
+            }
+        }
+        is Create, is Edit -> {
+            val vm = hiltViewModel<CycleFormViewModel>()
+            val owner = nav.bind(visit, vm) {
+                if (nav.active(it) && !vm.state.value.writing && vm.editor.state.value.draft == null) vm.leave()
+            }
+            FormScreen(vm, if (route is Create) Mode.CREATE else Mode.EDIT, requireNotNull(id)) {
+                val state = vm.state.value
+                if (state.finished && !state.writing && vm.editor.state.value.draft == null) nav.pop(owner, vm)
+            }
+        }
+    }
 }
