@@ -77,9 +77,9 @@ internal fun DirectoryNameDialog(
 }
 
 @Composable
-internal fun Search(query: String, change: (String) -> Unit) {
-    OutlinedTextField(query, change, Modifier.fillMaxWidth(), singleLine = true,
-        label = { Text(str(R.string.search)) })
+internal fun Search(query: String, modifier: Modifier = Modifier, label: Int = R.string.search, change: (String) -> Unit) {
+    OutlinedTextField(query, change, modifier.fillMaxWidth(), singleLine = true,
+        label = { Text(str(label)) })
 }
 
 internal fun List<Pair<UUID, String>>.matching(query: String): List<Pair<UUID, String>> {

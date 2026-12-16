@@ -74,6 +74,13 @@ internal class Navigator(
         if (active(owner) && route != owner.visit.route) stack.add(Visit(route))
     }
 
+    // Only a completed culture form can replace itself. Back must never resurrect its draft.
+    fun openDuplicate(owner: EntryOwner, completed: ViewModel, target: UUID) {
+        if (!active(owner) || owner.model !== completed || stack.size <= 1) return
+        val route = owner.visit.route
+        if (route is Create || route is Edit) stack[stack.lastIndex] = Visit(Details(target.toString()))
+    }
+
     fun back(visit: NavKey) {
         if (visit is Visit && stack.last() === visit) owners[visit.id]?.let { if (active(it)) it.back() }
     }

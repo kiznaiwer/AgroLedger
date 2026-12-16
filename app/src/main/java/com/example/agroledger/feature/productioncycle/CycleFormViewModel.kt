@@ -45,6 +45,9 @@ data class Choices(
 
 data class HarvestLinks(val completed: Boolean, val hasHarvests: Boolean)
 
+// Ephemeral one-use identity. A failed lookup can only be retried, never accepted.
+class DuplicateOffer(val draft: Draft, val target: UUID?, val confirming: Boolean = false)
+
 data class FormState(
     val draft: Draft? = null,
     val choices: Read<Choices> = Read(),
@@ -55,9 +58,14 @@ data class FormState(
     val pending: Pending? = null,
     val error: Int? = null,
     val areaError: AreaError? = null,
-    val discard: Boolean = false,
+    val areaSession: Any = Any(),
+    val discardToken: Any? = null,
+    val duplicate: DuplicateOffer? = null,
+    val opening: UUID? = null,
     val finished: Boolean = false,
 ) {
+    val discard get() = discardToken != null
+    val prompting get() = discard || pending != null || duplicate?.confirming == true
     val completed get() = choices.data?.existing?.harvestCompletedOn != null || harvest.data?.completed == true
     val locked get() = draft?.mode == Mode.EDIT && (
         choices.data?.existing == null || completed || hasExpenses.data != false || harvest.data?.hasHarvests != false
@@ -136,7 +144,7 @@ class CycleFormViewModel @Inject constructor(
                 val existing = result.data?.existing
                 if (existing != null && ui.value.draft == null) {
                     store(Draft(mode, key, existing.seasonId, existing.cropId, existing.varietyId,
-                        AreaUnit.ARE.format(existing.areaSquareMeters)))
+                        AreaUnit.HECTARE.format(existing.areaSquareMeters), AreaUnit.HECTARE))
                     loadVarieties(existing.cropId)
                 }
             }
@@ -145,9 +153,9 @@ class CycleFormViewModel @Inject constructor(
     }
 
     private fun FormState.checkPending(): FormState {
-        if (pending == null) return this
+        if (pending == null && duplicate == null) return this
         return if (choices.data == null || (mode == Mode.EDIT && choices.data.existing == null) || restoreRequired) {
-            copy(pending = null)
+            copy(pending = null, duplicate = null)
         } else this
     }
 
@@ -163,13 +171,18 @@ class CycleFormViewModel @Inject constructor(
 
     private fun store(d: Draft) {
         handle["cycle"] = d.takeIf { it.area.length <= 32768 }
-        ui.update { it.copy(draft = d, error = null, areaError = null, pending = null) }
+        // Publish the new unit and input identity together, even for A -> B -> A in one frame.
+        ui.update { state ->
+            val sameUnit = state.draft?.id == d.id && state.draft.unit == d.unit
+            state.copy(draft = d, error = null, areaError = null, pending = null, duplicate = null,
+                areaSession = if (sameUnit) state.areaSession else Any())
+        }
     }
 
     private fun busy() = ui.value.writing || ui.value.finished || editor.state.value.draft != null
 
     private fun change(link: Boolean, transform: (Draft) -> Draft) {
-        if (busy() || (link && ui.value.locked)) return
+        if (busy() || ui.value.discard || ui.value.duplicate?.confirming == true || (link && ui.value.locked)) return
         val old = ui.value.draft ?: return
         val next = transform(old)
         if (old == next) return
@@ -200,25 +213,70 @@ class CycleFormViewModel @Inject constructor(
     }
 
     fun addName(parent: UUID?) {
-        if (!busy() && !ui.value.locked && ui.value.pending == null) editor.open(NameDraft(parent))
+        val s = ui.value
+        if (!busy() && !s.locked && !s.prompting && (parent == null || parent == s.draft?.crop)) {
+            editor.open(NameDraft(parent))
+        }
     }
 
     fun cancelConfirmation() { ui.update { it.copy(pending = null) } }
-    fun keep() { ui.update { it.copy(discard = false) } }
+    fun keep() { ui.update { it.copy(discardToken = null) } }
 
     fun leave(force: Boolean = false) {
-        if (busy()) return
-        if (!force && ui.value.draft?.changed == true) ui.update { it.copy(discard = true, pending = null) }
+        if (busy() || ui.value.pending != null || ui.value.duplicate?.confirming == true || (!force && ui.value.discard)) return
+        if (!force && ui.value.draft?.changed == true) ui.update { it.copy(discardToken = Any(), pending = null) }
         else {
             handle.remove<Draft>("cycle")
-            ui.update { it.copy(finished = true, pending = null, discard = false) }
+            ui.update { it.copy(finished = true, pending = null, discardToken = null, duplicate = null) }
+        }
+    }
+
+    private suspend fun resolve(d: Draft, expected: UUID? = null) {
+        val target = try {
+            cycles.observeProductionCycles(d.season).first().singleOrNull {
+                it.id != d.id && it.seasonId == d.season && it.cropId == d.crop && it.varietyId == d.variety
+            }?.id
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val s = ui.value
+        if (s.draft != d || s.finished || s.restoreRequired || s.choices.data == null ||
+            (mode == Mode.EDIT && s.choices.data.existing == null) ||
+            s.choices.data.seasons.none { it.id == d.season }) {
+            ui.update { it.copy(error = R.string.culture_check_failed, duplicate = null) }
+        } else if (expected != null && target == expected) {
+            handle["completedCycleRoute"] = "$mode/$key"
+            handle.remove<Draft>("cycle")
+            ui.update { it.copy(opening = target, finished = true, duplicate = null) }
+        } else {
+            // A replacement row with identical links needs a new lookup and explicit consent.
+            ui.update { it.copy(duplicate = DuplicateOffer(d, target.takeIf { expected == null })) }
+        }
+    }
+
+    fun duplicateAction(offer: DuplicateOffer, cancel: Boolean = false) {
+        val s = ui.value
+        if (busy() || s.discard || s.duplicate !== offer || s.draft != offer.draft || s.restoreRequired) return
+        if (cancel || (!offer.confirming && offer.target != null)) {
+            ui.value = s.copy(duplicate = DuplicateOffer(offer.draft, offer.target, confirming = !cancel))
+            return
+        }
+        ui.value = s.copy(duplicate = null, writing = true)
+        viewModelScope.launch {
+            try {
+                resolve(offer.draft, offer.target)
+            } finally {
+                ui.update { it.copy(writing = false) }
+            }
         }
     }
 
     fun save(confirm: Boolean = false) {
         val s = ui.value
         val d = s.draft ?: return
-        if (busy() || s.discard || s.choices.data == null || s.restoreRequired) return
+        if (busy() || s.discard || s.duplicate != null || s.choices.data == null || s.restoreRequired) return
         if (mode == Mode.EDIT && s.choices.data.existing == null) return
         val pending = s.pending
         if (confirm != (pending != null) || (pending != null && pending.snapshot != d)) return
@@ -250,6 +308,10 @@ class CycleFormViewModel @Inject constructor(
                     }
                     is ProductionResult.ConfirmationRequired ->
                         ui.update { it.copy(pending = Pending(d, accepted, result.missing)).checkPending() }
+                    is ProductionResult.Failure -> {
+                        if (result.reason == ProductionFailure.DUPLICATE_CYCLE) resolve(d)
+                        else ui.update { it.copy(error = result.message()) }
+                    }
                     else -> ui.update { it.copy(error = result.message()) }
                 }
             } catch (e: CancellationException) {

@@ -155,7 +155,7 @@ class RootJourneyTest {
         selected("Культуры")
         find(hasText("Добавить культуру") and hasClickAction()).assertIsEnabled()
         selection.value = full
-        see("Позиции: 1")
+        see("Культуры: 1")
         val old = capture(hasText("Без сорта") and hasClickAction())
         tap("Обзор")
         selected("Обзор")
@@ -439,7 +439,7 @@ class RootJourneyTest {
         selected("Обзор")
         tap("Культуры")
         tap("Без сорта")
-        see("Редактировать")
+        see("Управление выращиванием")
         compose.onAllNodes(tab).assertCountEquals(0)
         Espresso.pressBack()
         selected("Культуры")

@@ -42,6 +42,7 @@ import kotlinx.serialization.Serializable
 @Serializable internal data object Settings : NavKey
 @Serializable data object Catalog : NavKey
 @Serializable data class Varieties(val cropId: String) : NavKey
+@Serializable internal data class CulturePage(val cycleId: String, val page: CultureSection) : NavKey
 @Serializable data class Details(val cycleId: String) : NavKey
 @Serializable data class Create(val seasonId: String) : NavKey
 @Serializable data class Edit(val cycleId: String) : NavKey
@@ -94,6 +95,7 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
     val route = visit.route
     val raw = when (route) {
         is Details -> route.cycleId
+        is CulturePage -> route.cycleId
         is Edit -> route.cycleId
         is Create -> route.seasonId
         is Varieties -> route.cropId
@@ -145,18 +147,19 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
                 if (route == Catalog && vm.editor.state.value.draft == null) nav.open(owner, Varieties(it.toString()))
             }
         }
-        is Details -> {
+        is Details, is CulturePage -> {
             requireNotNull(id)
             val vm = hiltViewModel<DetailsViewModel>()
             val owner = nav.bind(visit, vm) { if (vm.canNavigate(id)) nav.pop(it) }
             fun navigate(target: NavKey) {
                 if (vm.canNavigate(id)) nav.open(owner, target)
             }
-            DetailsScreen(vm, id, owner.back,
-                { navigate(Edit(route.cycleId)) },
-                { navigate(ExpenseRoute(ExpenseMode.CYCLE, route.cycleId)) },
+            DetailsScreen(vm, id, (route as? CulturePage)?.page ?: CultureSection.Card,
+                { nav.active(owner) }, owner.back, { navigate(CulturePage(id.toString(), it)) },
+                { navigate(Edit(id.toString())) },
+                { navigate(ExpenseRoute(ExpenseMode.CYCLE, id.toString())) },
                 { navigate(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
-                { navigate(HarvestRoute(HarvestMode.CYCLE, route.cycleId)) },
+                { navigate(HarvestRoute(HarvestMode.CYCLE, id.toString())) },
                 { navigate(HarvestRoute(HarvestMode.EDIT, it.toString())) })
         }
         is HarvestRoute -> {
@@ -184,9 +187,13 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
             val owner = nav.bind(visit, vm) {
                 if (nav.active(it) && !vm.state.value.writing && vm.editor.state.value.draft == null) vm.leave()
             }
-            FormScreen(vm, if (route is Create) Mode.CREATE else Mode.EDIT, requireNotNull(id)) {
+            FormScreen(vm, if (route is Create) Mode.CREATE else Mode.EDIT, requireNotNull(id),
+                active = { nav.active(owner) }) {
                 val state = vm.state.value
-                if (state.finished && !state.writing && vm.editor.state.value.draft == null) nav.pop(owner, vm)
+                if (state.finished && !state.writing && vm.editor.state.value.draft == null) {
+                    if (state.opening != null) nav.openDuplicate(owner, vm, state.opening)
+                    else nav.pop(owner, vm)
+                }
             }
         }
     }

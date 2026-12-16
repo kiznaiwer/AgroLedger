@@ -140,7 +140,7 @@ class ProductionPresentationTest {
 
     @Test fun overviewNeverSelectsOrMixesSeasons() = runTest(dispatcher) {
         seasons.value = Result.success(emptyList())
-        val vm = OverviewViewModel(repository, store, cycles)
+        val vm = OverviewViewModel(repository, store, cycles, expenses, harvests)
         models += vm
         runCurrent()
         assertTrue(vm.state.value.seasons.data!!.isEmpty())
@@ -166,7 +166,7 @@ class ProductionPresentationTest {
     }
 
     @Test fun retryEachSourceWithoutDuplicateCollectors() = runTest(dispatcher) {
-        val vm = OverviewViewModel(repository, store, cycles)
+        val vm = OverviewViewModel(repository, store, cycles, expenses, harvests)
         models += vm
         selected.value = Result.failure(IOException())
         runCurrent()
@@ -239,7 +239,7 @@ class ProductionPresentationTest {
         vm.season(second.id)
         vm.crop(other.id)
         vm.variety(null)
-        vm.area("1")
+        vm.area("0,01")
         vm.save()
         runCurrent()
         assertEquals(existing.value.copy(areaSquareMeters = 100), writes.single().first)
@@ -339,11 +339,12 @@ class ProductionPresentationTest {
             val handle = SavedStateHandle()
             val vm = form(handle, edit)
             vm.crop(crop.id)
-            vm.area("2,5")
+            vm.area(if (edit) "0,025" else "2,5")
             val before = writes.size
             vm.save()
             runCurrent()
             assertTrue(vm.state.value.finished)
+            assertEquals(250L, writes.last().first.areaSquareMeters)
             assertFalse(handle.contains("cycle"))
             assertEquals(before + 1, writes.size)
 
@@ -414,7 +415,7 @@ class ProductionPresentationTest {
         val vm = form(edit = true)
         vm.crop(other.id)
         vm.season(second.id)
-        vm.area("2,1")
+        vm.area("0,021")
         answer = { ProductionResult.ConfirmationRequired(setOf(SeasonConfirmation(second.id, SeasonStatus.ARCHIVED))) }
         vm.save()
         runCurrent()
@@ -433,7 +434,7 @@ class ProductionPresentationTest {
         vm.crop(other.id)
         vm.variety(null)
         assertFalse(vm.state.value.restoreRequired)
-        assertEquals("2,1", vm.state.value.draft!!.area)
+        assertEquals("0,021", vm.state.value.draft!!.area)
         answer = { ProductionResult.Success(writes.last().first) }
         vm.save()
         runCurrent()
@@ -484,14 +485,14 @@ class ProductionPresentationTest {
         runCurrent()
         assertTrue(vm.state.value.harvest.failed)
         vm.variety(null)
-        vm.area("21")
+        vm.area("0,21")
         assertEquals(variety.id, vm.state.value.draft!!.variety)
         snapshots.value = Result.success(empty)
         vm.retry()
         assertTrue(vm.state.value.locked)
         runCurrent()
         assertFalse(vm.state.value.locked)
-        assertEquals("21", vm.state.value.draft!!.area)
+        assertEquals("0,21", vm.state.value.draft!!.area)
         assertEquals(1, snapshots.subscriptionCount.value)
     }
 
@@ -514,7 +515,7 @@ class ProductionPresentationTest {
     @Test fun expenseLockIsReactiveAndRestoringLinksPreservesArea() = runTest(dispatcher) {
         val vm = form(edit = true)
         vm.crop(other.id)
-        vm.area("12")
+        vm.area("0,12")
         val item = Expense(randomUUID(), row.id, randomUUID(), ExpenseType.PRODUCTION, 0,
             LocalDate.now(), null, time, time)
         val data = expenses.list(row.id)
@@ -529,7 +530,7 @@ class ProductionPresentationTest {
         vm.restoreLinks()
         vm.season(second.id)
         vm.variety(null)
-        assertEquals("12", vm.state.value.draft!!.area)
+        assertEquals("0,12", vm.state.value.draft!!.area)
         assertEquals(variety.id, vm.state.value.draft!!.variety)
         assertEquals(first.id, vm.state.value.draft!!.season)
         data.value = Result.failure(IOException())
@@ -542,5 +543,154 @@ class ProductionPresentationTest {
         assertFalse(vm.state.value.locked)
         vm.crop(other.id)
         assertEquals(other.id, vm.state.value.draft!!.crop)
+    }
+
+    @Test fun cultureSearchAndIndependentExactTotals() {
+        val detail = rows.value.getOrThrow().single()
+        assertTrue(detail.matchesCulture("  ЛУ "))
+        assertTrue(detail.matchesCulture("а"))
+        assertTrue(detail.matchesCulture(""))
+        assertFalse(detail.copy(varietyName = null).matchesCulture("а"))
+        assertFalse(detail.matchesCulture("1525"))
+        val h = collected.harvests.items.single()
+        val secondId = randomUUID()
+        val grams = HarvestList(listOf(row.id, secondId, row.id).map { id ->
+            h.copy(harvest = h.harvest.copy(id = randomUUID(), cycleId = id,
+                weightGrams = if (id == secondId) 1 else Long.MAX_VALUE))
+        }).gramsByCycle()
+        assertEquals("18446744073709551614", grams[row.id].toString())
+        assertEquals("1", grams[secondId].toString())
+        val costs = ExpenseList(listOf(row.id, secondId, row.id).mapIndexed { i, id ->
+            ExpenseDetails(Expense(randomUUID(), id, randomUUID(), if (i == 0) ExpenseType.SELLING
+                else ExpenseType.PRODUCTION, if (i == 1) 0 else Long.MAX_VALUE, LocalDate.now(), null, time, time),
+                "Тест", crop.id, crop.name, variety.id, variety.name, first.id, first.name, first.status)
+        }).costsByCycle()
+        assertEquals(grams[row.id], costs[row.id])
+        assertEquals("0", costs[secondId].toString())
+        assertEquals("184\u00a0467\u00a0440\u00a0737\u00a0095\u00a0516,14 BYN", money(costs.getValue(row.id)))
+    }
+
+    @Test fun metricsRetryAndSwitchCancelOldCollectors() = runTest(dispatcher) {
+        val old = MutableStateFlow<Result<HarvestList>?>(null)
+        val next = MutableStateFlow<Result<HarvestList>?>(null)
+        val source = object : HarvestRepository by harvests {
+            override fun observeBySeason(seasonId: UUID) =
+                (if (seasonId == first.id) old else next).filterNotNull().map { it.getOrThrow() }
+        }
+        selected.value = Result.success(first.id)
+        val costs = expenses.list(first.id)
+        costs.value = Result.failure(IOException())
+        val vm = OverviewViewModel(repository, store, cycles, expenses, source)
+        models += vm
+        runCurrent()
+        assertTrue(vm.state.value.grams.loading)
+        assertTrue(vm.state.value.costs.failed)
+        assertNull(vm.state.value.costs.amount(row.id))
+        assertEquals(row, vm.state.value.positions.data!!.single().cycle)
+        costs.value = Result.success(ExpenseList(emptyList()))
+        vm.retryMetrics(first.id)
+        runCurrent()
+        old.value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(vm.state.value.grams.failed)
+        assertEquals("0", vm.state.value.costs.amount(row.id).toString())
+        old.value = Result.success(collected.harvests)
+        vm.retryMetrics(first.id)
+        runCurrent()
+        assertEquals("1000", vm.state.value.grams.amount(row.id).toString())
+        assertEquals(1, old.subscriptionCount.value)
+        assertEquals(1, costs.subscriptionCount.value)
+        costs.value = Result.failure(IOException())
+        runCurrent()
+        selected.value = Result.success(second.id)
+        runCurrent()
+        vm.retryMetrics(first.id)
+        old.value = Result.success(empty.harvests)
+        runCurrent()
+        assertTrue(vm.state.value.grams.loading)
+        assertNull(vm.state.value.grams.amount(row.id))
+        assertEquals(0, old.subscriptionCount.value)
+        assertEquals(0, costs.subscriptionCount.value)
+        assertEquals(1, next.subscriptionCount.value)
+        assertEquals(1, expenses.list(second.id).subscriptionCount.value)
+        assertEquals(1, rows.subscriptionCount.value)
+    }
+
+    @Test fun duplicateRequiresExactFreshTargetAndOneUseConsent() = runTest(dispatcher) {
+        answer = { ProductionResult.Failure(ProductionFailure.DUPLICATE_CYCLE) }
+        val vm = form()
+        vm.crop(crop.id)
+        vm.variety(variety.id)
+        vm.area("1")
+        val item = rows.value.getOrThrow().single()
+        vm.save()
+        runCurrent()
+        val offer = vm.state.value.duplicate!!
+        assertEquals(row.id, offer.target)
+        vm.duplicateAction(offer)
+        val old = vm.state.value.duplicate!!
+        vm.duplicateAction(old, cancel = true)
+        vm.duplicateAction(old)
+        assertEquals("1", vm.state.value.draft!!.area)
+        vm.duplicateAction(vm.state.value.duplicate!!)
+        rows.value = Result.success(listOf(item.copy(cycle = row.copy(id = randomUUID()))))
+        vm.duplicateAction(vm.state.value.duplicate!!)
+        runCurrent()
+        assertFalse(vm.state.value.finished)
+        assertNull(vm.state.value.duplicate!!.target)
+        rows.value = Result.failure(IOException())
+        vm.duplicateAction(vm.state.value.duplicate!!)
+        runCurrent()
+        assertNull(vm.state.value.duplicate!!.target)
+        rows.value = Result.success(emptyList())
+        vm.duplicateAction(vm.state.value.duplicate!!)
+        runCurrent()
+        assertNull(vm.state.value.duplicate!!.target)
+        rows.value = Result.success(listOf(item))
+        vm.duplicateAction(vm.state.value.duplicate!!)
+        runCurrent()
+        vm.duplicateAction(vm.state.value.duplicate!!)
+        vm.duplicateAction(vm.state.value.duplicate!!)
+        runCurrent()
+        assertEquals(row.id, vm.state.value.opening)
+        assertTrue(vm.state.value.finished)
+        assertEquals(1, writes.size)
+    }
+
+    @Test fun editDuplicateWithoutVarietyExcludesSelfAndExpiresAfterChange() = runTest(dispatcher) {
+        val item = rows.value.getOrThrow().single()
+        val target = row.copy(id = randomUUID(), varietyId = null)
+        rows.value = Result.success(listOf(item.copy(cycle = target.copy(id = row.id)),
+            item.copy(cycle = target.copy(seasonId = second.id)), item.copy(cycle = target)))
+        answer = { ProductionResult.Failure(ProductionFailure.DUPLICATE_CYCLE) }
+        val vm = form(edit = true)
+        assertEquals(AreaUnit.HECTARE, vm.state.value.draft!!.unit)
+        assertEquals("0.1525", vm.state.value.draft!!.area)
+        vm.variety(null)
+        vm.save()
+        runCurrent()
+        val offer = vm.state.value.duplicate!!
+        assertEquals(target.id, offer.target)
+        vm.area("0")
+        vm.duplicateAction(offer)
+        assertNull(vm.state.value.duplicate)
+        assertFalse(vm.state.value.finished)
+        assertEquals(1, writes.size)
+    }
+
+    @Test fun oversizedAreaStaysEditableAndResumesSavingSameIdWhenShortened() {
+        val handle = SavedStateHandle()
+        val vm = form(handle)
+        val id = vm.state.value.draft!!.id
+        vm.area("1".repeat(32768))
+        assertEquals(id, handle.get<Draft>("cycle")!!.id)
+        vm.area("1".repeat(32769))
+        assertNull(handle.get<Draft>("cycle"))
+        assertEquals(32769, vm.state.value.draft!!.area.length)
+        vm.leave()
+        assertTrue(vm.state.value.discard)
+        vm.keep()
+        vm.area("1")
+        assertEquals(id, handle.get<Draft>("cycle")!!.id)
     }
 }

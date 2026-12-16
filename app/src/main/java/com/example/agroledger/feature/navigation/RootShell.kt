@@ -8,6 +8,8 @@ import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import com.example.agroledger.feature.season.SeasonPicker
 import com.example.agroledger.feature.season.SeasonViewModel
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.example.agroledger.feature.crop.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -73,8 +75,27 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
         Column(Modifier.safeDrawingPadding().imePadding()) {
             val holder = rememberSaveableStateHolder()
             holder.SaveableStateProvider(section.name) {
+                val list = rememberLazyListState()
+                var query by rememberSaveable { mutableStateOf("") }
+                var lastSeason by rememberSaveable { mutableStateOf<String?>(null) }
+                val session = remember(owner, season?.id) { Any() }
+                val latest by rememberUpdatedState(session)
+                fun canBrowse() = latest === session && available() && currentSeason() &&
+                    overview.state.value.positions.data != null
+                val rows = remember(summary.positions.data, query, section) {
+                    if (section == Section.Crops) summary.positions.data.orEmpty().filter { it.matchesCulture(query) }
+                    else emptyList()
+                }
+                LaunchedEffect(section, season?.id) {
+                    if (section == Section.Crops && season != null) {
+                        val id = season.id.toString()
+                        if (lastSeason != null && lastSeason != id) list.scrollToItem(0)
+                        lastSeason = id
+                    }
+                }
                 LazyColumn(
                     Modifier.fillMaxWidth().weight(1f),
+                    state = list,
                     contentPadding = PaddingValues(Spacing.screenHorizontal),
                     verticalArrangement = Arrangement.spacedBy(Spacing.s2),
                 ) {
@@ -97,10 +118,10 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                             }
                             if (section == Section.Crops) {
                                 Button({
-                                    if (available() && currentSeason() && season != null) {
+                                    if (canBrowse() && season != null) {
                                         nav.open(owner, Create(season.id.toString()))
                                     }
-                                }, enabled = season != null) { Text(str(R.string.add_crop)) }
+                                }, enabled = summary.positions.data != null && season != null) { Text(str(R.string.add_crop)) }
                             } else {
                                 Button({
                                     if (available() && operation != null &&
@@ -119,9 +140,21 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                                     log && state.failed -> Retry(journal::retry)
                                     log && (!sameSeason || state.loading) -> CircularProgressIndicator()
                                     section == Section.Overview -> OverviewTotals(summary)
-                                    section == Section.Crops -> {
-                                        Text(str(R.string.positions, summary.positions.data.orEmpty().size))
-                                        if (summary.positions.data.isNullOrEmpty()) Text(str(R.string.no_positions))
+                                    section == Section.Crops -> key(session) {
+                                        Search(query, label = R.string.culture_search) {
+                                            if (canBrowse()) query = it
+                                        }
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s2)) {
+                                            Text(str(R.string.cultures_count, rows.size))
+                                            if (query.isNotEmpty()) TextButton({
+                                                if (canBrowse()) query = ""
+                                            }) { Text(str(R.string.clear_query)) }
+                                        }
+                                        if (summary.positions.data.isNullOrEmpty()) Text(str(R.string.cultures_empty))
+                                        else if (rows.isEmpty()) Text(str(R.string.no_matches))
+                                        if (summary.costs.failed || summary.grams.failed) {
+                                            Retry({ if (canBrowse()) overview.retryMetrics(season.id) })
+                                        }
                                     }
                                     state.positions.isEmpty() -> Text(str(R.string.no_positions))
                                     filters != null -> FlowRow { FilterActions(filters, state) { currentJournal() } }
@@ -138,10 +171,10 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                         }
                     }
                     if (section == Section.Crops) {
-                        cultureRows(summary) { id ->
-                            if (available() && currentSeason() &&
-                                overview.state.value.positions.data?.any { it.cycle.id == id } == true) {
-                                nav.open(owner, Details(id.toString()))
+                        cultureRows(summary, rows, session) { row ->
+                            if (canBrowse() && row.matchesCulture(query) &&
+                                overview.state.value.positions.data?.contains(row) == true) {
+                                nav.open(owner, Details(row.cycle.id.toString()))
                             }
                         }
                     }

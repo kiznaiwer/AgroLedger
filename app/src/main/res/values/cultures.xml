@@ -1,0 +1,32 @@
+<resources>
+    <string name="cultures_count">Культуры: %1$d</string>
+    <string name="cultures_empty">В этом сезоне пока нет культур</string>
+    <string name="culture_search">Поиск культуры или сорта</string>
+    <string name="culture_open">Сбор открыт</string>
+    <string name="culture_zero">Сбор завершён без урожая</string>
+    <string name="culture_collected">Собрано</string>
+    <string name="culture_cost">Расходы</string>
+    <string name="culture_wait">Загрузка…</string>
+    <string name="culture_error">Ошибка чтения</string>
+    <string name="culture_finance">Финансы</string>
+    <string name="culture_history">История</string>
+    <string name="culture_manage">Управление выращиванием</string>
+    <string name="culture_change">Изменить данные выращивания</string>
+    <string name="culture_complete">Завершить сбор</string>
+    <string name="culture_correct">Исправить дату завершения</string>
+    <string name="culture_duplicate">В этом сезоне уже есть такая культура с тем же выбором сорта. Площади не объединяются.</string>
+    <string name="culture_open_existing">Открыть существующую культуру</string>
+    <string name="culture_check_failed">Не удалось подтвердить совпадение. Проверьте данные и повторите поиск.</string>
+    <string name="culture_abandon">Открыть культуру без сохранения изменений?</string>
+    <string name="culture_normal_cost">Всего расходов</string>
+    <string name="culture_production">Производственные</string>
+    <string name="culture_selling">Реализационные</string>
+    <string name="culture_cost_error">Не удалось загрузить расходы культуры</string>
+    <string name="culture_expense_lock">У культуры есть расходы. Можно изменить только площадь.</string>
+    <string name="culture_harvest_lock">У культуры есть сборы. Можно изменить только площадь.</string>
+    <string name="culture_are">сот.</string>
+    <string name="culture_ha">га</string>
+    <string name="culture_check_harvests">Проверяем сборы культуры…</string>
+    <string name="culture_check_costs">Проверяем расходы культуры…</string>
+    <string name="culture_changed">Данные выращивания изменились. Проверьте их и повторите действие.</string>
+</resources>
