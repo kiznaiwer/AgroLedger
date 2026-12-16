@@ -1,13 +1,16 @@
 package com.example.agroledger.feature.season
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.remember
+import com.example.agroledger.feature.productioncycle.Confirm
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDefaults
@@ -44,76 +47,64 @@ internal fun SeasonFormDialog(
     isWriting: Boolean,
     mutationError: SeasonMutationError?,
     onAction: (SeasonAction) -> Unit,
+    dirty: () -> Boolean = { false },
+    active: () -> Boolean = { !isWriting },
 ) {
-    var dateField by rememberSaveable(form.id.toString()) { mutableStateOf<SeasonDateField?>(null) }
-    val dialogProperties = DialogProperties(
-        dismissOnBackPress = !isWriting,
-        dismissOnClickOutside = !isWriting,
-    )
-    val title = when (form.mode) {
-        SeasonFormMode.CREATE -> R.string.season_create
-        SeasonFormMode.EDIT -> R.string.season_edit_title
+    var dateField by remember { mutableStateOf<SeasonDateField?>(null) }
+    var discard by remember { mutableStateOf<Any?>(null) }
+    fun leave() {
+        if (!active() || dateField != null || discard != null) return
+        if (dirty()) discard = Any() else onAction(SeasonAction.CancelForm)
     }
 
-    AlertDialog(
-        onDismissRequest = { if (!isWriting) onAction(SeasonAction.CancelForm) },
-        properties = dialogProperties,
-        title = {
-            Column {
-                Text(stringResource(title))
-                if (!form.canRestoreDraft) {
-                    SeasonErrorText(
-                        messageRes = R.string.season_draft_too_large,
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
+    BackHandler { leave() }
+    Surface(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
+            // With the IME open in landscape keep the whole form reachable in one scroll.
+            val compact = maxHeight < 240.dp
+            Column(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier.fillMaxSize()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton({ leave() }, seasonTarget, enabled = !isWriting) { Text(stringResource(R.string.back)) }
+                    Text(stringResource(if (form.mode == SeasonFormMode.CREATE) R.string.season_create
+                        else R.string.season_edit_title), Modifier.padding(vertical = 8.dp),
+                        style = MaterialTheme.typography.titleLarge)
+                }
+                SeasonFormFields(form, isWriting, mutationError, {
+                    if (active() && discard == null && dateField == null) onAction(it)
+                }, {
+                    if (active() && discard == null && dateField == null) dateField = it
+                }, if (compact) Modifier else Modifier.weight(1f).verticalScroll(rememberScrollState()))
+                Button({
+                    if (active() && discard == null && dateField == null) onAction(SeasonAction.SaveForm)
+                }, Modifier.fillMaxWidth().padding(vertical = 8.dp).then(seasonTarget), enabled = !isWriting) {
+                    Text(stringResource(if (isWriting) R.string.season_saving else R.string.season_save))
                 }
             }
-        },
-        text = {
-            SeasonFormFields(
-                form = form,
-                isWriting = isWriting,
-                mutationError = mutationError,
-                onAction = onAction,
-                onPickDate = { dateField = it },
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-            )
-        },
-        confirmButton = {
-            Button(onClick = { onAction(SeasonAction.SaveForm) }, enabled = !isWriting) {
-                val label = if (isWriting) R.string.season_saving else R.string.season_save
-                Text(stringResource(label))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { onAction(SeasonAction.CancelForm) }, enabled = !isWriting) {
-                Text(stringResource(R.string.season_cancel))
-            }
-        },
-    )
-
-    dateField?.let { field ->
-        val selected = when (field) {
-            SeasonDateField.START -> form.startDate
-            SeasonDateField.END -> form.endDate
         }
-        CalendarDialog(
-            titleRes = field.titleRes,
-            selected = selected,
-            displayed = selected ?: form.startDate,
-            isWriting = isWriting,
-            properties = dialogProperties,
-            onDismiss = { if (!isWriting) dateField = null },
-            onSelect = { date ->
-                dateField = null
-                onAction(
-                    when (field) {
-                        SeasonDateField.START -> SeasonAction.ChangeStartDate(date)
-                        SeasonDateField.END -> SeasonAction.ChangeEndDate(date)
-                    },
-                )
-            },
-        )
+    }
+
+    discard?.let { token ->
+        Confirm(R.string.discard, R.string.leave, {
+            if (active() && discard === token) {
+                discard = null
+                onAction(SeasonAction.CancelForm)
+            }
+        }, { if (discard === token) discard = null })
+    }
+    dateField?.let { field ->
+        val selected = if (field == SeasonDateField.START) form.startDate else form.endDate
+        var live by remember(field) { mutableStateOf(true) }
+        androidx.compose.runtime.DisposableEffect(field) { onDispose { live = false } }
+        CalendarDialog(field.titleRes, selected, selected ?: form.startDate, isWriting,
+            DialogProperties(dismissOnBackPress = !isWriting, dismissOnClickOutside = !isWriting),
+            { if (active() && live && dateField == field) dateField = null },
+            { date ->
+                if (active() && live && dateField == field) {
+                    dateField = null
+                    onAction(if (field == SeasonDateField.START) SeasonAction.ChangeStartDate(date)
+                        else SeasonAction.ChangeEndDate(date))
+                }
+            })
     }
 }
 
@@ -130,6 +121,9 @@ private fun SeasonFormFields(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        var more by rememberSaveable { mutableStateOf(form.endDate != null || form.description != null) }
+        if (!form.canRestoreDraft) SeasonErrorText(R.string.season_draft_too_large)
+        mutationError?.let { SeasonErrorText(it.messageRes()) }
         val nameError = form.nameError
         OutlinedTextField(
             value = form.name,
@@ -152,6 +146,11 @@ private fun SeasonFormFields(
             enabled = !isWriting,
             onClick = { onPickDate(SeasonDateField.START) },
         )
+        val expanded = more || form.endDateError != null
+        TextButton({ more = !expanded }, seasonTarget, enabled = !isWriting && form.endDateError == null) {
+            Text(stringResource(if (expanded) R.string.season_less else R.string.season_extra))
+        }
+        if (!expanded) return@Column
         Column {
             SeasonDateButton(
                 labelRes = R.string.season_end_date,
@@ -163,6 +162,7 @@ private fun SeasonFormFields(
             if (form.endDate != null) {
                 TextButton(
                     onClick = { onAction(SeasonAction.ChangeEndDate(null)) },
+                    modifier = seasonTarget,
                     enabled = !isWriting,
                 ) {
                     Text(stringResource(R.string.season_clear_end_date))
@@ -178,7 +178,6 @@ private fun SeasonFormFields(
             label = { Text(stringResource(R.string.season_description)) },
             maxLines = 4,
         )
-        mutationError?.let { SeasonErrorText(it.messageRes()) }
     }
 }
 
@@ -194,7 +193,7 @@ private fun SeasonDateButton(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
-    OutlinedButton(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+    OutlinedButton(onClick = onClick, enabled = enabled, modifier = seasonTarget.fillMaxWidth()) {
         val label = stringResource(labelRes)
         val dateText = date?.displayText() ?: stringResource(R.string.season_date_unset)
         Text(stringResource(R.string.season_date_field_value, label, dateText))

@@ -1,6 +1,11 @@
 package com.example.agroledger.feature.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.example.agroledger.feature.settings.SettingsScreen
+import com.example.agroledger.feature.settings.ThemeViewModel
 import androidx.compose.runtime.DisposableEffect
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.getValue
@@ -33,6 +38,8 @@ import kotlinx.serialization.Serializable
 @Serializable data class ExpenseRoute(val mode: ExpenseMode, val owner: String) : NavKey
 @Serializable data object Home : NavKey
 @Serializable data object Seasons : NavKey
+@Serializable internal data object NewSeason : NavKey
+@Serializable internal data object Settings : NavKey
 @Serializable data object Catalog : NavKey
 @Serializable data class Varieties(val cropId: String) : NavKey
 @Serializable data class Details(val cycleId: String) : NavKey
@@ -40,7 +47,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class Edit(val cycleId: String) : NavKey
 
 @Composable
-fun AgroLedgerApp() {
+fun AgroLedgerApp(theme: ThemeViewModel = hiltViewModel()) {
     val stack = rememberNavBackStack(Home)
     val navigation = rememberSaveable(saver = Saver<Navigator, String>(
         save = { it.root.section.name },
@@ -60,7 +67,7 @@ fun AgroLedgerApp() {
                 RootShell(navigation, hiltViewModel(), hiltViewModel())
             }
             entry<Visit>(clazzContentKey = { it.id }) { visit ->
-                Destination(navigation, visit)
+                Destination(navigation, visit, theme)
             }
         },
     )
@@ -83,7 +90,7 @@ private fun String.canonicalId() = runCatching { UUID.fromString(this) }.getOrNu
     ?.takeIf { it.toString() == this }
 
 @Composable
-private fun Destination(nav: Navigator, visit: Visit) {
+private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
     val route = visit.route
     val raw = when (route) {
         is Details -> route.cycleId
@@ -102,11 +109,29 @@ private fun Destination(nav: Navigator, visit: Visit) {
     }
 
     when (route) {
-        Seasons -> {
+        Settings -> {
+            val owner = nav.bind(visit, theme) { if (!theme.state.value.writing) nav.pop(it) }
+            SettingsScreen(theme, owner.back) { nav.active(owner) }
+        }
+        Seasons, NewSeason -> {
             val vm = hiltViewModel<SeasonViewModel>()
-            val owner = nav.bind(visit, vm) { if (!vm.uiState.value.isWriting) nav.pop(it) }
+            val owner = nav.bind(visit, vm) {
+                val now = vm.uiState.value
+                if (!now.isWriting && now.form == null && now.createdId == null) nav.pop(it)
+            }
             val state by vm.uiState.collectAsStateWithLifecycle()
-            SeasonScreen(state, vm::onAction, onBack = owner.back)
+            val direct = route == NewSeason
+            var started by remember { mutableStateOf(!direct) }
+            if (direct) LaunchedEffect(vm) {
+                vm.startCreate()
+                started = true
+            }
+            if (started && direct && state.form == null && state.createdId == null) {
+                LaunchedEffect(state.isWriting) { owner.back() }
+            } else if (started) {
+                SeasonScreen(state, vm::onAction, onBack = owner.back,
+                    current = { vm.uiState.value }, active = { nav.active(owner) })
+            }
         }
         Categories -> {
             val vm = hiltViewModel<CategoriesViewModel>()

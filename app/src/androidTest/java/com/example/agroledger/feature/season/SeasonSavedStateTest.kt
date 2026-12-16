@@ -1,5 +1,6 @@
 package com.example.agroledger.feature.season
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -41,13 +42,41 @@ class SeasonSavedStateTest {
                 SeasonScreen(SeasonUiState(list = SeasonListState.Content(rows.value)), { actions.add(it) })
             }
         }
+        compose.onNodeWithText("Действия · До изменения").performClick()
         compose.onNodeWithText("Завершить").performClick()
         compose.onNodeWithText("Сезон «До изменения»", substring = true).assertIsDisplayed()
+        val stale = compose.onNode(hasText("Завершить") and hasAnyAncestor(isDialog()))
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         compose.runOnIdle { rows.value = listOf(season.copy(name = "После изменения")) }
         restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle { stale(); assertEquals(0, actions.size) }
         compose.onNodeWithText("Сезон «После изменения»", substring = true).assertIsDisplayed()
         compose.onNode(hasText("Завершить") and hasAnyAncestor(isDialog())).performClick()
         compose.runOnIdle { assertEquals(listOf(SeasonAction.Complete(season.id)), actions) }
+    }
+
+    @Test
+    fun managementRejectsSelectionFromBeforeExternalRoundTrip() {
+        val season = Season(
+            UUID.randomUUID(), "Весна", LocalDate.of(2028, 2, 29), null,
+            SeasonStatus.ACTIVE, null, Instant.EPOCH, Instant.EPOCH,
+        )
+        val target = season.copy(id = UUID.randomUUID(), name = "Осень")
+        val state = mutableStateOf(SeasonUiState(list = SeasonListState.Content(listOf(season, target)),
+            selectedSeasonId = season.id))
+        val actions = mutableListOf<SeasonAction>()
+        compose.setContent {
+            AgroLedgerTheme {
+                SeasonScreen(state.value, { actions.add(it) }, current = { state.value })
+            }
+        }
+        val select = compose.onNodeWithText("Выбрать сезон")
+        val stale = select.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle { state.value = state.value.copy(selectedSeasonId = null) }
+        compose.runOnIdle { state.value = state.value.copy(selectedSeasonId = season.id) }
+        compose.runOnIdle { stale(); assertEquals(0, actions.size) }
+        select.performClick()
+        compose.runOnIdle { assertEquals(listOf(SeasonAction.SelectSeason(target.id)), actions) }
     }
 
     @Test

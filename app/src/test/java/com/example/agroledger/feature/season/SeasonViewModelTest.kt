@@ -69,6 +69,224 @@ class SeasonViewModelTest {
     }
 
     @Test
+    fun templateAndEditReturnToCleanBaselineAndAcquireNewOwners() = runTest(dispatcher) {
+        repository.rows.value = Result.success(seasons)
+        runCurrent()
+        model.onAction(SeasonAction.OpenCreate)
+        val draft = requireNotNull(state.form)
+        assertEquals(LocalDate.now(), draft.startDate)
+        assertEquals("Сезон ${draft.startDate.year}", draft.name)
+        assertFalse(state.dirty)
+        model.onAction(SeasonAction.ChangeName(""))
+        assertTrue(state.dirty)
+        recreate()
+        model.onAction(SeasonAction.ChangeName(draft.name))
+        assertFalse(state.dirty)
+        model.onAction(SeasonAction.CancelForm)
+        runCurrent()
+        model.onAction(SeasonAction.OpenEdit(first.id))
+        val session = requireNotNull(state.formSession)
+        model.onAction(SeasonAction.ChangeEndDate(first.startDate))
+        assertTrue(state.dirty)
+        model.onAction(SeasonAction.ChangeEndDate(null))
+        assertFalse(state.dirty)
+        model.onAction(SeasonAction.CancelForm)
+        model.onAction(SeasonAction.OpenEdit(first.id))
+        assertTrue(session !== state.formSession)
+        model.onAction(SeasonAction.SaveForm)
+        runCurrent()
+        assertNull(state.createdId)
+        assertTrue(selection.writes.isEmpty())
+    }
+
+    @Test
+    fun creationResultWaitsForExactRowAndRetriesOnlySelection() = runTest(dispatcher) {
+        selection.ids.value = Result.success(first.id)
+        repository.rows.value = Result.success(seasons)
+        runCurrent()
+        model.startCreate()
+        val id = requireNotNull(state.form).id
+        repeat(2) { model.onAction(SeasonAction.SaveForm) }
+        runCurrent()
+        assertEquals(id, state.createdId)
+        assertTrue(selection.writes.isEmpty())
+        recreate()
+        model.startCreate()
+        runCurrent()
+        assertNull(state.form)
+        assertEquals(id, state.createdId)
+        model.onAction(SeasonAction.SelectSeason(second.id))
+        model.onAction(SeasonAction.SelectSeason(id))
+        runCurrent()
+        assertTrue(selection.writes.isEmpty())
+        repository.rows.value = Result.success(seasons + first.copy(id = id))
+        runCurrent()
+        selection.failWrites = true
+        model.onAction(SeasonAction.SelectSeason(id))
+        runCurrent()
+        assertEquals(id, state.retrySelectionId)
+        assertEquals(first.id, state.selectedSeasonId)
+        assertEquals(id, state.createdId)
+        selection.failWrites = false
+        model.onAction(SeasonAction.SelectSeason(id))
+        runCurrent()
+        assertEquals(listOf(id, id), selection.writes)
+        assertEquals(id, state.selectedSeasonId)
+        assertNull(state.createdId)
+        assertEquals(1, repository.writes.size)
+    }
+
+    @Test
+    fun laterKeepsPriorChoiceAndSelectionWaitsForEmission() = runTest(dispatcher) {
+        selection.ids.value = Result.success(first.id)
+        repository.rows.value = Result.success(seasons)
+        runCurrent()
+        model.startCreate()
+        model.onAction(SeasonAction.SaveForm)
+        runCurrent()
+        model.onAction(SeasonAction.Later)
+        assertNull(state.createdId)
+        assertTrue(selection.writes.isEmpty())
+        assertEquals(first.id, state.selectedSeasonId)
+        selection.delayEmission = true
+        model.onAction(SeasonAction.SelectSeason(second.id))
+        runCurrent()
+        assertTrue(state.isWriting)
+        assertEquals(first.id, state.selectedSeasonId)
+        model.onAction(SeasonAction.SelectSeason(first.id))
+        selection.ids.value = Result.success(second.id)
+        runCurrent()
+        assertEquals(listOf(second.id), selection.writes)
+        assertEquals(second.id, state.selectedSeasonId)
+        assertFalse(state.isWriting)
+    }
+
+    @Test
+    fun successfulChoiceWithFailedReadRetriesOnlyTheReadUntilExactConfirmation() = runTest(dispatcher) {
+        repository.rows.value = Result.success(seasons)
+        selection.ids.value = Result.success(first.id)
+        runCurrent()
+        model.startCreate()
+        val id = requireNotNull(state.form).id
+        model.onAction(SeasonAction.SaveForm)
+        runCurrent()
+        repository.rows.value = Result.success(seasons + first.copy(id = id))
+        runCurrent()
+        selection.delayEmission = true
+        model.onAction(SeasonAction.SelectSeason(id))
+        runCurrent()
+        assertTrue(state.isWriting)
+        assertEquals(id, state.pendingSelectionId)
+        selection.ids.value = Result.failure(IOException())
+        runCurrent()
+        assertEquals(SelectionLoad.ERROR, state.selectionLoad)
+        assertNull(state.retrySelectionId)
+        assertNull(state.mutationError)
+        assertNull(state.selectedSeasonId)
+        assertFalse(state.isWriting)
+        assertEquals(id, state.createdId)
+        model.onAction(SeasonAction.SelectSeason(id))
+        model.onAction(SeasonAction.SaveForm)
+        selection.ids.value = Result.success(second.id)
+        repeat(2) { model.onAction(SeasonAction.RetrySelection) }
+        runCurrent()
+        assertEquals(2, selection.subscriptions)
+        assertEquals(second.id, state.selectedSeasonId)
+        assertEquals(id, state.createdId)
+        assertEquals(id, state.pendingSelectionId)
+        model.onAction(SeasonAction.SelectSeason(id))
+        selection.ids.value = Result.success(id)
+        runCurrent()
+        assertEquals(id, state.selectedSeasonId)
+        assertNull(state.pendingSelectionId)
+        assertNull(state.createdId)
+        assertFalse(state.isWriting)
+        model.onAction(SeasonAction.SelectSeason(id))
+        runCurrent()
+        assertEquals(listOf(id), selection.writes)
+        assertEquals(id, repository.writes.single().id)
+    }
+
+    @Test
+    fun confirmedPreferenceStillNeedsItsRoomRowAfterListRetry() = runTest(dispatcher) {
+        repository.rows.value = Result.success(seasons)
+        runCurrent()
+        model.startCreate()
+        val id = requireNotNull(state.form).id
+        model.onAction(SeasonAction.SaveForm)
+        runCurrent()
+        val rows = seasons + first.copy(id = id)
+        repository.rows.value = Result.success(rows)
+        runCurrent()
+        selection.delayEmission = true
+        model.onAction(SeasonAction.SelectSeason(id))
+        runCurrent()
+        repository.rows.value = Result.failure(IOException())
+        runCurrent()
+        selection.ids.value = Result.success(id)
+        runCurrent()
+        assertNull(state.selectedSeasonId)
+        assertEquals(id, state.pendingSelectionId)
+        assertEquals(id, state.createdId)
+        repository.rows.value = Result.success(seasons)
+        model.onAction(SeasonAction.RetryLoad)
+        runCurrent()
+        assertEquals(id, state.createdId)
+        assertNull(state.selectedSeasonId)
+        repository.rows.value = Result.success(rows)
+        runCurrent()
+        assertEquals(id, state.selectedSeasonId)
+        assertNull(state.pendingSelectionId)
+        assertNull(state.createdId)
+        assertEquals(listOf(id), selection.writes)
+        assertEquals(id, repository.writes.single().id)
+        assertEquals(1, selection.subscriptions)
+    }
+
+    @Test
+    fun pendingSelectionSurvivesRecreationAndAlreadyConfirmedChoiceDoesNotWrite() = runTest(dispatcher) {
+        repository.rows.value = Result.success(seasons)
+        runCurrent()
+        selection.delayEmission = true
+        model.onAction(SeasonAction.SelectSeason(second.id))
+        runCurrent()
+        selection.ids.value = Result.failure(IOException())
+        runCurrent()
+        recreate()
+        runCurrent()
+        assertEquals(second.id, state.pendingSelectionId)
+        model.onAction(SeasonAction.SelectSeason(first.id))
+        model.onAction(SeasonAction.SelectSeason(second.id))
+        selection.ids.value = Result.success(second.id)
+        model.onAction(SeasonAction.RetrySelection)
+        runCurrent()
+        assertEquals(second.id, state.selectedSeasonId)
+        assertNull(state.pendingSelectionId)
+        model.onAction(SeasonAction.SelectSeason(second.id))
+        runCurrent()
+        assertEquals(listOf(second.id), selection.writes)
+        assertTrue(repository.writes.isEmpty())
+    }
+
+    @Test
+    fun alreadySelectedCreatedRowCompletesWithoutWritingAgain() = runTest(dispatcher) {
+        model.startCreate()
+        val id = requireNotNull(state.form).id
+        model.onAction(SeasonAction.SaveForm)
+        runCurrent()
+        repository.rows.value = Result.success(listOf(first.copy(id = id)))
+        selection.ids.value = Result.success(id)
+        runCurrent()
+        assertEquals(id, state.createdId)
+        model.onAction(SeasonAction.SelectSeason(id))
+        runCurrent()
+        assertNull(state.createdId)
+        assertEquals(id, state.selectedSeasonId)
+        assertTrue(selection.writes.isEmpty())
+        assertEquals(id, repository.writes.single().id)
+    }
+
+    @Test
     fun loadsEmptyThenPopulatedListWithoutAutomaticSelection() {
         assertEquals(SeasonListState.Loading, state.list)
         assertEquals(SelectionLoad.LOADING, state.selectionLoad)
@@ -200,6 +418,7 @@ class SeasonViewModelTest {
             )
         }
         model.onAction(SeasonAction.OpenCreate)
+        model.onAction(SeasonAction.ChangeName(""))
         model.onAction(SeasonAction.ChangeStartDate(first.startDate))
         model.onAction(SeasonAction.ChangeEndDate(first.startDate.minusDays(1)))
         model.onAction(SeasonAction.SaveForm)
@@ -348,13 +567,14 @@ private class FakeSelectedSeasonStore : SelectedSeasonStore {
     val writes = mutableListOf<UUID>()
     var subscriptions = 0
     var failWrites = false
+    var delayEmission = false
 
     override val selectedSeasonId = ids.onStart { subscriptions++ }.map { it.getOrThrow() }
 
     override suspend fun selectSeason(id: UUID) {
         writes += id
         if (failWrites) throw IOException()
-        ids.value = Result.success(id)
+        if (!delayEmission) ids.value = Result.success(id)
     }
 }
 

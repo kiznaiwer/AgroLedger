@@ -1,8 +1,6 @@
 package com.example.agroledger.feature.expense
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -13,71 +11,40 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.agroledger.R
 import com.example.agroledger.domain.model.*
-import com.example.agroledger.feature.crop.Search
-import com.example.agroledger.feature.crop.matching
+import com.example.agroledger.feature.crop.DirectoryList
+import com.example.agroledger.feature.crop.DirectoryNameDialog
 import com.example.agroledger.feature.productioncycle.*
 import java.util.UUID
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.window.DialogProperties
 import com.example.agroledger.domain.validation.MoneyError
 
 @Composable
 fun CategoriesScreen(vm: CategoriesViewModel, back: () -> Unit) {
     val s by vm.state.collectAsStateWithLifecycle()
-    var query by remember { mutableStateOf("") }
-    Page(str(R.string.expense_categories), back) {
-        when {
-            s.loading -> CircularProgressIndicator()
-            s.failed -> Retry(vm::retry)
-            else -> {
-                Search(query) { query = it }
-                val rows = remember(s.data, query) {
-                    val categories = s.data.orEmpty()
-                    val matches = categories.map { it.id to it.name }.matching(query).map { it.first }.toSet()
-                    categories.filter { it.id in matches }
-                }
-                LazyColumn {
-                    item {
-                        Button({ vm.editor.open() }) { Text(str(R.string.add_category)) }
-                        if (rows.isEmpty()) Text(str(R.string.no_matches))
-                    }
-                    items(rows, key = { it.id.toString() }) { row ->
-                        HorizontalDivider()
-                        TextButton({ vm.editor.open(row) }, Modifier.fillMaxWidth()) {
-                            Text(row.name, Modifier.weight(1f))
-                            Text(str(R.string.rename))
-                        }
-                    }
-                }
-            }
+    val rows = s.data
+    if (rows == null) {
+        Page(str(R.string.expense_categories), back) {
+            if (s.failed) Retry(vm::retry) else CircularProgressIndicator()
         }
+    } else {
+        DirectoryList(str(R.string.expense_categories), R.string.add_category,
+            rows.map { it.id to it.name }, back, { vm.editor.open() },
+            { id, _ -> rows.find { it.id == id }?.let { vm.editor.open(it) } })
     }
     CategoryDialog(vm.editor)
 }
 
 @Composable
 private fun CategoryDialog(editor: CategoryEditor) {
-    val s by editor.state.collectAsStateWithLifecycle()
+    val s = editor.state.collectAsStateWithLifecycle().value
     val d = s.draft ?: return
-    if (s.discard) {
-        Confirm(R.string.discard, R.string.leave, { editor.close(true) }, editor::keep)
-        return
-    }
-    AlertDialog(onDismissRequest = { editor.close() },
-        properties = DialogProperties(dismissOnBackPress = !s.writing, dismissOnClickOutside = !s.writing),
-        title = { Text(str(if (d.editing) R.string.rename else R.string.add_category)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(d.name, editor::change, enabled = !s.writing,
-                    label = { Text(str(R.string.season_name)) }, singleLine = true)
-                s.error?.let { ErrorLabel(it) }
-                if (d.name.length > 32768) ErrorLabel(R.string.large)
-            }
-        },
-        confirmButton = { TextButton(editor::save, enabled = !s.writing) { Text(str(R.string.season_save)) } },
-        dismissButton = { TextButton({ editor.close() }, enabled = !s.writing) { Text(str(R.string.season_cancel)) } })
+    val token = editor.session ?: return
+    DirectoryNameDialog(token, d.name, if (d.editing) R.string.rename else R.string.add_category,
+        s.writing, s.discard, s.error,
+        { editor.session === token && !editor.state.value.writing && editor.state.value.discard == s.discard },
+        editor::change, editor::save, editor::close, editor::keep)
 }
 
 @Composable

@@ -1,6 +1,11 @@
 package com.example.agroledger.feature.crop
 
-import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.platform.LocalWindowInfo
+import kotlinx.coroutines.flow.first
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,28 +26,54 @@ import java.util.UUID
 
 @Composable
 internal fun NameDialog(editor: NameEditor) {
-    val s by editor.state.collectAsStateWithLifecycle()
+    val s = editor.state.collectAsStateWithLifecycle().value
     val d = s.draft ?: return
-    if (s.discard) {
-        Confirm(R.string.discard, R.string.leave, { editor.close(true) }, editor::keep)
-        return
+    val token = editor.session ?: return
+    DirectoryNameDialog(token, d.name, when {
+        d.editing -> R.string.rename
+        d.parent == null -> R.string.add_crop
+        else -> R.string.add_variety
+    }, s.writing, s.discard, s.error,
+        { editor.session === token && !editor.state.value.writing && editor.state.value.discard == s.discard },
+        editor::change, editor::save, editor::close, editor::keep)
+}
+
+@Composable
+internal fun DirectoryNameDialog(
+    token: Any, name: String, title: Int, writing: Boolean, discard: Boolean, error: Int?,
+    active: () -> Boolean, change: (String) -> Unit, save: () -> Unit, close: (Boolean) -> Unit, keep: () -> Unit,
+) = key(token, discard) {
+    var live by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { live = false } }
+    fun ready() = live && active()
+    if (discard) {
+        Confirm(R.string.discard, R.string.leave, { if (ready()) close(true) }, { if (ready()) keep() })
+    } else {
+        AlertDialog(onDismissRequest = { if (ready()) close(false) },
+            properties = DialogProperties(dismissOnBackPress = !writing, dismissOnClickOutside = !writing),
+            title = { Text(str(title)) },
+            text = {
+                val focus = remember { FocusRequester() }
+                val window = LocalWindowInfo.current
+                LaunchedEffect(focus) {
+                    snapshotFlow { window.isWindowFocused }.first { it }
+                    if (ready()) focus.requestFocus()
+                }
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    OutlinedTextField(name, { if (ready()) change(it) }, Modifier.focusRequester(focus),
+                        enabled = !writing, label = { Text(str(R.string.season_name)) }, singleLine = true)
+                    error?.let { ErrorLabel(it) }
+                    if (name.length > 32768) ErrorLabel(R.string.large)
+                    Text(str(R.string.directory_scope), style = MaterialTheme.typography.bodyMedium)
+                }
+            },
+            confirmButton = {
+                TextButton({ if (ready()) save() }, enabled = !writing) { Text(str(R.string.season_save)) }
+            },
+            dismissButton = {
+                TextButton({ if (ready()) close(false) }, enabled = !writing) { Text(str(R.string.season_cancel)) }
+            })
     }
-    AlertDialog(onDismissRequest = { editor.close() },
-        title = { Text(str(when {
-            d.editing -> R.string.rename
-            d.parent == null -> R.string.add_crop
-            else -> R.string.add_variety
-        })) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(d.name, editor::change, enabled = !s.writing,
-                    label = { Text(str(R.string.season_name)) }, singleLine = true)
-                s.error?.let { ErrorLabel(it) }
-                if (d.name.length > 32768) ErrorLabel(R.string.large)
-            }
-        },
-        confirmButton = { TextButton(editor::save, enabled = !s.writing) { Text(str(R.string.season_save)) } },
-        dismissButton = { TextButton({ editor.close() }, enabled = !s.writing) { Text(str(R.string.season_cancel)) } })
 }
 
 @Composable
@@ -57,40 +88,67 @@ internal fun List<Pair<UUID, String>>.matching(query: String): List<Pair<UUID, S
 }
 
 @Composable
-fun CatalogScreen(vm: CatalogViewModel, parent: UUID?, back: () -> Unit, varieties: (UUID) -> Unit) {
-    LaunchedEffect(parent) { vm.load(parent) }
-    val s by vm.state.collectAsStateWithLifecycle()
-    var query by remember { mutableStateOf("") }
-    val data = s.data
-    Page(data?.parent?.let { str(R.string.varieties, it.name) } ?: str(R.string.directories), back) {
-        when {
-            s.loading -> CircularProgressIndicator()
-            s.failed -> Retry({ vm.load(parent) })
-            data == null || (parent != null && data.parent == null) -> ErrorLabel(R.string.missing_crop)
-            else -> {
-                val rows = remember(data, query) { data.rows.matching(query) }
-                Search(query) { query = it }
-                LazyColumn(contentPadding = PaddingValues(bottom = 12.dp)) {
-                    item {
-                        Button({ vm.editor.open(NameDraft(parent)) }) {
-                            Text(str(if (parent == null) R.string.add_crop else R.string.add_variety))
-                        }
-                        if (rows.isEmpty()) Text(str(if (data.rows.isEmpty()) R.string.empty_catalog else R.string.no_matches))
+internal fun DirectoryList(
+    title: String, addLabel: Int, data: List<Pair<UUID, String>>, back: () -> Unit,
+    add: () -> Unit, rename: (UUID, String) -> Unit, varieties: ((UUID) -> Unit)? = null,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val rows = remember(data, query) { data.matching(query) }
+    Surface(Modifier.fillMaxSize()) {
+        Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
+            TextButton(back) { Text(str(R.string.back)) }
+            LazyColumn(contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleLarge)
+                        Text(str(R.string.directory_scope), style = MaterialTheme.typography.bodyMedium)
+                        Search(query) { query = it }
+                        if (query.isNotEmpty()) TextButton({ query = "" }) { Text(str(R.string.clear_query)) }
+                        Button(add) { Text(str(addLabel)) }
+                        if (rows.isEmpty()) Text(str(if (data.isEmpty()) R.string.empty_catalog else R.string.no_matches))
                     }
-                    items(rows, key = { it.first.toString() }) { (id, name) ->
-                        HorizontalDivider()
+                }
+                items(rows, key = { it.first.toString() }) { (id, name) ->
+                    HorizontalDivider()
+                    if (varieties == null) {
+                        TextButton({ rename(id, name) }, Modifier.fillMaxWidth()) {
+                            Text(name, Modifier.weight(1f))
+                            Text(str(R.string.rename), Modifier.weight(0.9f))
+                        }
+                    } else {
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            if (parent == null) TextButton({ varieties(id) }, Modifier.weight(1f)) {
+                            TextButton({ varieties(id) }, Modifier.weight(1f)) {
                                 Text(str(R.string.varieties, name), Modifier.fillMaxWidth())
-                            } else Text(name, Modifier.weight(1f))
-                            TextButton({ vm.editor.open(NameDraft(parent, id, true, name)) }, Modifier.weight(0.9f)) {
-                                Text(str(R.string.rename))
                             }
+                            TextButton({ rename(id, name) }, Modifier.weight(0.9f)) { Text(str(R.string.rename)) }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+fun CatalogScreen(vm: CatalogViewModel, parent: UUID?, back: () -> Unit, varieties: (UUID) -> Unit) {
+    LaunchedEffect(parent) { if (vm.state.value.loading) vm.load(parent) }
+    val s by vm.state.collectAsStateWithLifecycle()
+    val data = s.data
+    if (data == null || (parent != null && data.parent == null)) {
+        Page(str(R.string.directories), back) {
+            when {
+                s.loading -> CircularProgressIndicator()
+                s.failed -> Retry({ vm.load(parent) })
+                else -> ErrorLabel(R.string.missing_crop)
+            }
+        }
+    } else {
+        DirectoryList(data.parent?.let { str(R.string.varieties, it.name) } ?: str(R.string.directories),
+            if (parent == null) R.string.add_crop else R.string.add_variety, data.rows, back,
+            { vm.editor.open(NameDraft(parent)) },
+            { id, name -> vm.editor.open(NameDraft(parent, id, true, name)) },
+            if (parent == null) varieties else null)
     }
     NameDialog(vm.editor)
 }

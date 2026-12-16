@@ -2,6 +2,11 @@ package com.example.agroledger.feature.navigation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import com.example.agroledger.feature.season.SeasonPicker
+import com.example.agroledger.feature.season.SeasonViewModel
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,12 +45,15 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
     val sameSeason = season != null && state.season?.id == season.id
     val panel = nav.panel
     val menu = remember { FocusRequester() }
+    val selector = remember { FocusRequester() }
+    // Restore the write barrier only. A retained request can attach a fresh panel owner.
+    var choosing by rememberSaveable { mutableStateOf<String?>(null) }
     val add = remember { FocusRequester() }
     var restore by remember(owner) { mutableStateOf<FocusRequester?>(null) }
     val operation = season?.let { Panel(it.id, state.mode.takeIf { log }) }
     val enabled = operation?.valid(summary, state) == true
 
-    fun available() = nav.active(owner) && nav.panel == null && journal.state.value.editing == null
+    fun available() = choosing == null && nav.active(owner) && nav.panel == null && journal.state.value.editing == null
     fun currentSeason() = season != null && overview.state.value.season?.id == season.id
     fun currentJournal() = available() && currentSeason() &&
         journal.state.value.season?.id == season?.id && journal.state.value.mode == state.mode
@@ -54,8 +62,9 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
     }
 
     val filters = if (log) key(owner) { rememberFilterEditor(journal) } else null
+    BackHandler(enabled = choosing != null) {}
     if (section != Section.Overview) key(owner) {
-        BackHandler(enabled = nav.active(owner) && panel == null && state.editing == null) {
+        BackHandler(enabled = nav.active(owner) && panel == null && choosing == null && state.editing == null) {
             switch(Section.Overview)
         }
     }
@@ -78,8 +87,13 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                                     if (available()) nav.show(owner, Panel())
                                 }, Modifier.focusRequester(menu)) { Text(str(R.string.nav_menu)) }
                             }
-                            SeasonContext(summary, overview::retry) {
-                                if (available()) nav.open(owner, Seasons)
+                            SeasonContext(summary, selector, overview::retry) {
+                                val latest = overview.state.value
+                                if (available() && latest.seasons == summary.seasons &&
+                                    latest.selection == summary.selection) {
+                                    if (latest.seasons.data?.isEmpty() == true) nav.open(owner, NewSeason)
+                                    else nav.show(owner, Panel(picker = true))
+                                }
                             }
                             if (section == Section.Crops) {
                                 Button({
@@ -113,7 +127,12 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                                     filters != null -> FlowRow { FilterActions(filters, state) { currentJournal() } }
                                 }
                                 if (section != Section.Crops && summary.positions.data?.isEmpty() == true) {
-                                    TextButton({ switch(Section.Crops) }) { Text(str(R.string.nav_to_crops)) }
+                                    Button({
+                                        if (available() && currentSeason() &&
+                                            overview.state.value.positions.data?.isEmpty() == true) {
+                                            nav.open(owner, Create(season.id.toString()))
+                                        }
+                                    }) { Text(str(R.string.add_crop)) }
                                 }
                             }
                         }
@@ -145,7 +164,36 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
     if (filters != null && sameSeason) {
         FilterDialog(filters, state) { nav.active(owner) && nav.panel == null && currentSeason() }
     }
-    if (panel != null) key(panel) {
+    if (panel?.picker == true || choosing != null) {
+        // This store exists only for this picker opening. Management has its own Visit.
+        val picker = hiltViewModel<SeasonViewModel>(rememberViewModelStoreOwner())
+        val result = picker.uiState.collectAsStateWithLifecycle().value
+        fun dismissPicker() {
+            if (panel != null && nav.dismiss(owner, panel)) {
+                choosing = null
+                restore = selector
+            }
+        }
+        LaunchedEffect(choosing, panel, result.isWriting, result.pendingSelectionId, result.selectedSeasonId) {
+            val target = choosing ?: return@LaunchedEffect
+            val now = picker.uiState.value
+            if (panel == null && (now.isWriting || now.pendingSelectionId != null || now.retrySelectionId != null)) {
+                nav.show(owner, Panel(picker = true))
+                return@LaunchedEffect
+            }
+            if (now.isWriting || now.pendingSelectionId != null) return@LaunchedEffect
+            choosing = null
+            if (now.retrySelectionId == null && now.selectedSeasonId?.toString() == target) dismissPicker()
+        }
+        if (panel != null) key(panel) {
+            SeasonPicker(picker,
+                active = { nav.active(owner) && nav.panel === panel &&
+                    (choosing == null || picker.uiState.value.pendingSelectionId != null) },
+                manage = { nav.open(owner, Seasons, panel) },
+                dismiss = { dismissPicker() },
+                started = { choosing = it.toString() })
+        }
+    } else if (panel != null) key(panel) {
         fun dismiss() {
             if (nav.dismiss(owner, panel)) restore = if (panel.seasonId == null) menu else add
         }
@@ -160,25 +208,34 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
     LaunchedEffect(restore, owner, panel) {
         val target = restore ?: return@LaunchedEffect
         snapshotFlow { window.isWindowFocused }.first { it }
-        if (available() && (target === menu || enabled)) target.requestFocus()
+        if (available() && (target === selector || target === menu || enabled)) target.requestFocus()
         restore = null
     }
 }
 
 @Composable
-private fun SeasonContext(s: Overview, retry: () -> Unit, manage: () -> Unit) {
+private fun SeasonContext(s: Overview, trigger: FocusRequester, retry: () -> Unit, open: () -> Unit) {
     val season = s.season
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        when {
-            s.seasons.loading -> Text(str(R.string.season_loading))
-            s.seasons.failed -> Retry(retry, R.string.season_load_error)
-            s.seasons.data.isNullOrEmpty() -> Text(str(R.string.season_empty))
-            s.selection.loading -> Text(str(R.string.loading_choice))
-            s.selection.failed -> Retry(retry, R.string.season_selection_load_error)
-            s.selection.data == null -> Text(str(R.string.season_no_selection))
-            season == null -> Text(str(R.string.stale))
-            else -> Text(status(season.name, season.status), style = MaterialTheme.typography.titleLarge)
+    val target = Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget).focusRequester(trigger)
+    when {
+        s.seasons.loading -> Text(str(R.string.season_loading))
+        s.seasons.failed -> Retry(retry, R.string.season_load_error)
+        s.seasons.data.isNullOrEmpty() -> {
+            Text(str(R.string.season_empty))
+            Button(open, target) { Text(str(R.string.season_create)) }
         }
-        FilledTonalButton(manage) { Text(str(R.string.season_title)) }
+        s.selection.loading -> Text(str(R.string.loading_choice))
+        s.selection.failed -> Retry(retry, R.string.season_selection_load_error)
+        season == null -> {
+            Text(str(if (s.selection.data == null) R.string.season_no_selection else R.string.stale))
+            FilledTonalButton(open, target) { Text(str(R.string.season_select)) }
+        }
+        else -> FilledTonalButton(open, target, shape = MaterialTheme.shapes.medium) {
+            Column(Modifier.weight(1f)) {
+                Text(str(R.string.work_season), style = MaterialTheme.typography.labelMedium)
+                Text(status(season.name, season.status), style = MaterialTheme.typography.titleMedium)
+            }
+            Text("▾")
+        }
     }
 }

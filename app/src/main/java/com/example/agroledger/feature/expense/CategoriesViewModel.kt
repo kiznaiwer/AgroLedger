@@ -38,6 +38,8 @@ class CategoryEditor(
 ) {
     private val ui = MutableStateFlow(CategoryState())
     val state = ui.asStateFlow()
+    internal var session: Any? = null
+        private set
     private lateinit var owner: String
 
     fun restore(route: String, inline: Boolean) {
@@ -46,6 +48,7 @@ class CategoryEditor(
     }
 
     private fun set(d: CategoryDraft?) {
+        session = if (d == null) null else session ?: Any()
         handle["category"] = d?.takeIf { it.name.length <= 32768 }
         ui.value = CategoryState(d)
     }

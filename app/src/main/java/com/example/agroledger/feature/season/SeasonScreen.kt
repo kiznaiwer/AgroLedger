@@ -2,31 +2,11 @@ package com.example.agroledger.feature.season
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -44,158 +24,169 @@ import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SeasonScreen(
     state: SeasonUiState,
     onAction: (SeasonAction) -> Unit,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
+    current: () -> SeasonUiState = { state },
+    active: () -> Boolean = { true },
 ) {
-    // Consume Back before NavDisplay can preview the previous entry during a write.
-    BackHandler(enabled = onBack != null && state.isWriting) {}
-    var pendingChange by rememberSaveable { mutableStateOf<PendingSeasonChange?>(null) }
+    var alive by remember { mutableStateOf(true) }
+    DisposableEffect(Unit) { onDispose { alive = false } }
+    fun ready() = alive && active() && !current().isWriting
+    val form = state.form
+    if (form != null) {
+        key(state.formSession) {
+            fun ownsForm() = ready() && current().formSession === state.formSession && current().form != null
+            SeasonFormDialog(form, state.isWriting, state.mutationError,
+                { if (ownsForm()) onAction(it) }, { current().dirty }) { ownsForm() }
+        }
+        return
+    }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.season_title)) },
-                navigationIcon = {
-                    if (onBack != null) TextButton(onBack, enabled = !state.isWriting) {
-                        Text(stringResource(R.string.back))
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(padding),
-        ) {
-            val canCreate = state.list is SeasonListState.Content || state.list == SeasonListState.Empty
-            if (canCreate) {
-                Button(
-                    onClick = { onAction(SeasonAction.OpenCreate) },
-                    enabled = !state.isWriting,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Text(stringResource(R.string.season_create))
+    val created = state.createdId
+    var pending by rememberSaveable { mutableStateOf<PendingSeasonChange?>(null) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var menu by remember { mutableStateOf<SeasonMenu?>(null) }
+    LaunchedEffect(state.list) { menu?.let { if (it.season !in state.rows) menu = null } }
+    fun ownsList() = ready() && current().form == null && current().createdId == created
+    // Invalidate even a round trip A → B → A without replacing the Visit or scrolling the list.
+    val choice = remember(state.selectedSeasonId, state.selectionLoad, created, state.retrySelectionId, state.pendingSelectionId) { Any() }
+    var choiceActive by remember(choice) { mutableStateOf(true) }
+    DisposableEffect(choice) { onDispose { choiceActive = false } }
+    fun send(action: SeasonAction) {
+        if (!choiceActive || current().pendingSelectionId != state.pendingSelectionId ||
+            current().retrySelectionId != state.retrySelectionId) return
+        if (action is SeasonAction.SelectSeason && (
+                current().selectedSeasonId != state.selectedSeasonId ||
+                current().selectionLoad != state.selectionLoad)) return
+        if (ownsList() && pending == null && menu == null) onAction(action)
+    }
+    fun leave() {
+        if (!ownsList() || pending != null || menu != null) return
+        if (created != null) onAction(SeasonAction.Later) else onBack?.invoke()
+    }
+    BackHandler(enabled = onBack != null) { leave() }
+    Surface(modifier.fillMaxSize()) {
+        Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+            FlowRow {
+                if (onBack != null) TextButton({ leave() }, seasonTarget, enabled = !state.isWriting) {
+                    Text(stringResource(R.string.back))
                 }
+                Text(stringResource(if (created == null) R.string.season_title else R.string.season_created),
+                    Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleLarge)
             }
-
-            if (canCreate && state.selectedSeasonId == null) {
-                when (state.selectionLoad) {
-                    SelectionLoad.LOADING -> Unit
-                    SelectionLoad.READY -> Text(
-                        text = stringResource(R.string.season_no_selection),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-                    SelectionLoad.ERROR -> {
-                        SeasonErrorText(
-                            messageRes = R.string.season_selection_load_error,
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        )
-                        TextButton(
-                            onClick = { onAction(SeasonAction.RetrySelection) },
-                            enabled = !state.isWriting,
-                            modifier = Modifier.padding(horizontal = 8.dp),
-                        ) {
-                            Text(stringResource(R.string.season_retry))
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 12.dp)) {
+                item { key(choice) { SeasonMessages(state) { send(it) } } }
+                if (created != null) {
+                    item {
+                        val row = state.rows.find { it.id == created }
+                        if (row != null) Text(row.name, style = MaterialTheme.typography.titleMedium)
+                        else if (state.list != SeasonListState.Error) Text(stringResource(R.string.season_wait))
+                        if (state.retrySelectionId == null && state.pendingSelectionId == null) key(choice) {
+                            Button({ send(SeasonAction.SelectSeason(created)) }, seasonTarget.fillMaxWidth(),
+                                enabled = row != null && !state.isWriting) { Text(stringResource(R.string.season_begin)) }
+                        }
+                        TextButton({ leave() }, seasonTarget, enabled = !state.isWriting) { Text(stringResource(R.string.season_later)) }
+                    }
+                } else {
+                    if (state.list == SeasonListState.Empty) item { Text(stringResource(R.string.season_empty)) }
+                    seasonGroups(state, expanded, { expanded = !expanded }) { season ->
+                        fun valid() = ownsList() && !current().writesBlocked && pending == null && current().rows.contains(season)
+                        SeasonListItem(season, state.selectedSeasonId == season.id, !state.writesBlocked,
+                            { if (valid()) send(SeasonAction.SelectSeason(season.id)) }, choiceKey = choice) {
+                            Box {
+                                TextButton({ if (valid() && menu == null) menu = SeasonMenu(season) }, seasonTarget, enabled = !state.writesBlocked) {
+                                    Text(stringResource(R.string.season_actions, season.name))
+                                }
+                                val opening = menu
+                                DropdownMenu(opening?.season == season, { if (menu === opening) menu = null }) {
+                                    fun choose(block: () -> Unit) {
+                                        if (valid() && opening != null && menu === opening) {
+                                            menu = null
+                                            block()
+                                        }
+                                    }
+                                    DropdownMenuItem({ Text(stringResource(R.string.season_edit)) },
+                                        { choose { send(SeasonAction.OpenEdit(season.id)) } })
+                                    val kind = when (season.status) {
+                                        SeasonStatus.ACTIVE -> SeasonChange.COMPLETE
+                                        SeasonStatus.COMPLETED -> SeasonChange.ARCHIVE
+                                        SeasonStatus.ARCHIVED -> null
+                                    }
+                                    if (kind != null) DropdownMenuItem({ Text(stringResource(kind.buttonRes)) },
+                                        { choose { pending = PendingSeasonChange(season.id, kind) } })
+                                }
+                            }
                         }
                     }
                 }
             }
-
-            if (state.form == null) {
-                state.mutationError?.let {
-                    SeasonErrorText(
-                        messageRes = it.messageRes(),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-                if (state.isWriting) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-            }
-
-            when (val list = state.list) {
-                SeasonListState.Loading -> SeasonListMessage(R.string.season_loading) {
-                    CircularProgressIndicator()
-                }
-                SeasonListState.Empty -> SeasonListMessage(R.string.season_empty)
-                SeasonListState.Error -> SeasonListMessage(R.string.season_load_error) {
-                    TextButton(onClick = { onAction(SeasonAction.RetryLoad) }) {
-                        Text(stringResource(R.string.season_retry))
-                    }
-                }
-                is SeasonListState.Content -> LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(list.seasons, key = { it.id.toString() }) { season ->
-                        SeasonListItem(
-                            season = season,
-                            selected = state.selectedSeasonId == season.id,
-                            actionsEnabled = !state.isWriting,
-                            onSelect = { onAction(SeasonAction.SelectSeason(season.id)) },
-                            onEdit = { onAction(SeasonAction.OpenEdit(season.id)) },
-                            onComplete = {
-                                pendingChange = PendingSeasonChange(season.id, SeasonChange.COMPLETE)
-                            },
-                            onArchive = {
-                                pendingChange = PendingSeasonChange(season.id, SeasonChange.ARCHIVE)
-                            },
-                        )
-                    }
-                }
+            if (created == null) Button({ send(SeasonAction.OpenCreate) },
+                Modifier.fillMaxWidth().padding(vertical = 8.dp).then(seasonTarget), enabled = !state.writesBlocked) {
+                Text(stringResource(R.string.season_create))
             }
         }
     }
-
-    state.form?.let { form ->
-        SeasonFormDialog(
-            form = form,
-            isWriting = state.isWriting,
-            mutationError = state.mutationError,
-            onAction = onAction,
-        )
-    }
-
-    pendingChange?.let { change ->
-        val list = state.list as? SeasonListState.Content
-        val season = list?.seasons?.firstOrNull { it.id == change.id } ?: return@let
-        AlertDialog(
-            onDismissRequest = { pendingChange = null },
-            title = { Text(stringResource(change.kind.titleRes)) },
-            text = { Text(stringResource(change.kind.messageRes, season.name)) },
-            confirmButton = {
-                Button(
-                    enabled = !state.isWriting,
-                    onClick = {
-                        pendingChange = null
-                        onAction(
-                            when (change.kind) {
-                                SeasonChange.COMPLETE -> SeasonAction.Complete(change.id)
-                                SeasonChange.ARCHIVE -> SeasonAction.Archive(change.id)
-                            },
-                        )
-                    },
-                ) {
-                    Text(stringResource(change.kind.buttonRes))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingChange = null }) {
-                    Text(stringResource(R.string.season_cancel))
-                }
-            },
-        )
+    pending?.let { change ->
+        val season = state.rows.find { it.id == change.id }
+        val required = if (change.kind == SeasonChange.COMPLETE) SeasonStatus.ACTIVE else SeasonStatus.COMPLETED
+        if (season?.status != required) {
+            if (state.list != SeasonListState.Loading) {
+                LaunchedEffect(change) { if (pending === change) pending = null }
+            }
+            return@let
+        }
+        fun cancel() { if (pending === change) pending = null }
+        key(change, season.name) {
+            AlertDialog(onDismissRequest = { cancel() },
+                title = { Text(stringResource(change.kind.titleRes)) },
+                text = { Text(stringResource(change.kind.messageRes, season.name) + " " +
+                    stringResource(R.string.season_independent)) },
+                confirmButton = {
+                    Button({
+                        if (pending === change && ownsList() && current().rows.contains(season)) {
+                            pending = null
+                            onAction(if (change.kind == SeasonChange.COMPLETE) SeasonAction.Complete(change.id)
+                                else SeasonAction.Archive(change.id))
+                        }
+                    }, seasonTarget, enabled = !state.isWriting) { Text(stringResource(change.kind.buttonRes)) }
+                },
+                dismissButton = { TextButton({ cancel() }, seasonTarget) { Text(stringResource(R.string.season_cancel)) } })
+        }
     }
 }
 
-private data class PendingSeasonChange(
+@Composable
+internal fun SeasonMessages(state: SeasonUiState, send: (SeasonAction) -> Unit) {
+    if (state.isWriting || state.list == SeasonListState.Loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    val awaiting = state.pendingSelectionId != null
+    if (awaiting) Text(stringResource(R.string.season_pending_choice))
+    if (state.list == SeasonListState.Error) {
+        SeasonErrorText(R.string.season_load_error)
+        TextButton({ send(SeasonAction.RetryLoad) }, seasonTarget) { Text(stringResource(R.string.season_retry)) }
+    }
+    if (state.selectionLoad == SelectionLoad.ERROR) {
+        SeasonErrorText(R.string.season_selection_load_error)
+        TextButton({ send(SeasonAction.RetrySelection) }, seasonTarget) {
+            Text(stringResource(if (awaiting) R.string.season_retry_read else R.string.season_retry))
+        }
+    }
+    val failed = state.retrySelectionId
+    if (failed != null) {
+        SeasonErrorText(R.string.season_choice_failed)
+        TextButton({ send(SeasonAction.SelectSeason(failed)) }, seasonTarget, enabled = state.rows.any { it.id == failed }) {
+            Text(stringResource(R.string.retry_choice))
+        }
+    } else state.mutationError?.let { SeasonErrorText(it.messageRes()) }
+}
+
+private class SeasonMenu(val season: Season)
+
+private class PendingSeasonChange(
     val id: UUID,
     val kind: SeasonChange,
 ) : Serializable
@@ -207,25 +198,6 @@ private enum class SeasonChange(
 ) {
     COMPLETE(R.string.season_complete_title, R.string.season_complete_confirm, R.string.season_complete),
     ARCHIVE(R.string.season_archive_title, R.string.season_archive_confirm, R.string.season_archive),
-}
-
-@Composable
-private fun SeasonListMessage(
-    @StringRes messageRes: Int,
-    action: @Composable () -> Unit = {},
-) {
-    Box(
-        modifier = Modifier.fillMaxSize().padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(stringResource(messageRes))
-            action()
-        }
-    }
 }
 
 @Composable

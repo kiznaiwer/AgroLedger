@@ -10,11 +10,19 @@ import java.util.UUID
 data class SeasonUiState(
     val list: SeasonListState = SeasonListState.Loading,
     val form: SeasonFormState? = null,
+    val formSession: Any? = null,
+    val dirty: Boolean = false,
+    val createdId: UUID? = null,
+    val retrySelectionId: UUID? = null,
+    val pendingSelectionId: UUID? = null,
     val isWriting: Boolean = false,
     val mutationError: SeasonMutationError? = null,
     val selectedSeasonId: UUID? = null,
     val selectionLoad: SelectionLoad = SelectionLoad.READY,
 )
+
+internal val SeasonUiState.rows get() = (list as? SeasonListState.Content)?.seasons.orEmpty()
+internal val SeasonUiState.writesBlocked get() = isWriting || pendingSelectionId != null
 
 enum class SelectionLoad { LOADING, READY, ERROR }
 

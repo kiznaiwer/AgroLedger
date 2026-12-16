@@ -12,7 +12,7 @@ internal enum class Section { Overview, Crops, Journal }
 
 // Identities, including a new identity for A -> B -> A, belong to this composition only.
 internal class RootOwner(val section: Section)
-internal class Panel(val seasonId: UUID? = null, val mode: JournalMode? = null)
+internal class Panel(val seasonId: UUID? = null, val mode: JournalMode? = null, val picker: Boolean = false)
 internal class EntryOwner(val visit: Visit, val model: ViewModel?, onBack: (EntryOwner) -> Unit) {
     val back: () -> Unit = { onBack(this) }
 }

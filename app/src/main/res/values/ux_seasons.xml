@@ -1,0 +1,30 @@
+<resources>
+    <string name="work_season">Рабочий сезон</string>
+    <string name="pick_season">Выберите рабочий сезон</string>
+    <string name="manage_seasons">Управление сезонами</string>
+    <string name="season_active_group">Активные</string>
+    <string name="season_done_group">Завершённые</string>
+    <string name="season_archived_group">Архивные сезоны (%1$d)</string>
+    <string name="season_actions">Действия · %1$s</string>
+    <string name="season_extra">Дополнительно</string>
+    <string name="season_less">Скрыть дополнительные поля</string>
+    <string name="season_created">Сезон создан</string>
+    <string name="season_begin">Начать работу в этом сезоне</string>
+    <string name="season_later">Позже</string>
+    <string name="season_wait">Ожидаем обновления списка сезонов…</string>
+    <string name="season_choice_failed">Не удалось выбрать сезон. Прежний выбор сохранён.</string>
+    <string name="season_pending_choice">Выбор записан. Ожидаем подтверждения рабочего сезона.</string>
+    <string name="season_retry_read">Повторить чтение</string>
+    <string name="retry_choice">Повторить выбор</string>
+    <string name="season_independent">Рабочий сезон, даты и данные культур не изменятся.</string>
+    <string name="directory_scope">Справочник общий для всех сезонов. Новое название появится во всех связанных записях.</string>
+    <string name="clear_query">Очистить поиск</string>
+    <string name="settings_title">Настройки</string>
+    <string name="theme_label">Тема оформления</string>
+    <string name="theme_system">Системная</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_dark">Тёмная</string>
+    <string name="theme_loading">Загружаем настройки…</string>
+    <string name="theme_read_error">Не удалось прочитать тему. Пока используется системная.</string>
+    <string name="theme_write_error">Тема не сохранена. Повторите попытку.</string>
+</resources>

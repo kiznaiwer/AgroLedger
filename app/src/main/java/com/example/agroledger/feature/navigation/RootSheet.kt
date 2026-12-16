@@ -29,6 +29,7 @@ internal fun RootSheet(panel: Panel, dismiss: () -> Unit, choose: (NavKey) -> Un
         R.string.season_title to Seasons,
         R.string.directories to Catalog,
         R.string.expense_categories to Categories,
+        R.string.settings_title to Settings,
     ) else listOf(
         R.string.journal_expense to ExpenseRoute(ExpenseMode.SEASON, season.toString()),
         R.string.journal_harvest to HarvestRoute(HarvestMode.SEASON, season.toString()),

@@ -9,6 +9,7 @@ sealed interface SeasonAction {
     data class SelectSeason(val id: UUID) : SeasonAction
     data object OpenCreate : SeasonAction
     data class OpenEdit(val id: UUID) : SeasonAction
+    data object Later : SeasonAction
     data object CancelForm : SeasonAction
     data class ChangeName(val name: String) : SeasonAction
     data class ChangeStartDate(val date: LocalDate) : SeasonAction

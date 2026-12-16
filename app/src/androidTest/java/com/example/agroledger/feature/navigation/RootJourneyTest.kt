@@ -1,5 +1,12 @@
 package com.example.agroledger.feature.navigation
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.example.agroledger.feature.settings.*
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.WindowInsets
@@ -37,11 +44,16 @@ import org.junit.Test
 import org.junit.rules.ExternalResource
 
 @HiltAndroidTest
-@UninstallModules(SeasonDataModule::class)
+@UninstallModules(SeasonDataModule::class, UiPreferencesModule::class)
 class RootJourneyTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val db = Room.inMemoryDatabaseBuilder(context, AgroLedgerDatabase::class.java)
         .addCallback(catalogCallback).build()
+    private val job = SupervisorJob()
+    private val themeFile = File(context.cacheDir, "theme-${UUID.randomUUID()}.preferences_pb")
+    @BindValue @JvmField val theme: ThemeStore = PreferenceThemeStore(
+        PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO), produceFile = { themeFile })
+    )
     private val selection = MutableStateFlow<UUID?>(null)
     @BindValue @JvmField val store: SelectedSeasonStore = object : SelectedSeasonStore {
         override val selectedSeasonId = selection
@@ -68,7 +80,11 @@ class RootJourneyTest {
 
     @get:Rule(order = 0)
     val storage: ExternalResource = object : ExternalResource() {
-        override fun after() = db.close()
+        override fun after() {
+            runBlocking { job.cancelAndJoin() }
+            db.close()
+            themeFile.delete()
+        }
     }
     @get:Rule(order = 1) val hilt = HiltAndroidRule(this)
     @get:Rule(order = 2) val compose = createAndroidComposeRule<MainActivity>()
@@ -131,7 +147,11 @@ class RootJourneyTest {
         selection.value = empty
         see("Позиции: 0")
         find(action).assertIsNotEnabled()
-        tap("Перейти к культурам")
+        tap("Добавить культуру")
+        see("Культура: Выберите культуру")
+        tap("Назад")
+        selected("Обзор")
+        tap("Культуры")
         selected("Культуры")
         find(hasText("Добавить культуру") and hasClickAction()).assertIsEnabled()
         selection.value = full

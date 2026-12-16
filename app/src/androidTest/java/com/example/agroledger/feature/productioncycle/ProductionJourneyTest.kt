@@ -1,5 +1,6 @@
 package com.example.agroledger.feature.productioncycle
 
+import com.example.agroledger.feature.settings.*
 import androidx.activity.BackEventCompat
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
@@ -59,7 +60,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @HiltAndroidTest
-@UninstallModules(SeasonDataModule::class)
+@UninstallModules(SeasonDataModule::class, UiPreferencesModule::class)
 @RunWith(AndroidJUnit4::class)
 class ProductionJourneyTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -68,6 +69,10 @@ class ProductionJourneyTest {
         .build()
     private val file = File(context.cacheDir, "journey-${UUID.randomUUID()}.preferences_pb")
     private val job = SupervisorJob()
+    private val themeFile = File(context.cacheDir, "theme-${UUID.randomUUID()}.preferences_pb")
+    @BindValue @JvmField val theme: ThemeStore = PreferenceThemeStore(
+        PreferenceDataStoreFactory.create(scope = CoroutineScope(job + Dispatchers.IO), produceFile = { themeFile })
+    )
     private val selection = DataStoreSelectedSeasonStore(
         PreferenceDataStoreFactory.create(
             scope = CoroutineScope(job + Dispatchers.IO),
@@ -132,6 +137,7 @@ class ProductionJourneyTest {
             runBlocking { job.cancelAndJoin() }
             db.close()
             file.delete()
+            themeFile.delete()
         }
     }
     @get:Rule(order = 1) val hilt = HiltAndroidRule(this)
@@ -160,8 +166,8 @@ class ProductionJourneyTest {
     private fun addSeason(name: String) {
         tap("Создать сезон")
         type("Название", name)
-        dialog("Сохранить")
-        tap("Выбрать сезон")
+        tap("Сохранить")
+        find(hasText("Начать работу в этом сезоне") and isEnabled()).performClick()
         see("Выбранный сезон")
         tap("Назад")
     }
@@ -178,23 +184,26 @@ class ProductionJourneyTest {
     @Test fun seasonWriteBlocksSystemAndPredictiveBackUntilSelectionCompletes() {
         val gate = CompletableDeferred<Unit>()
         compose.runOnIdle { pauseSelection = gate }
+        tap("Хозяйство")
         tap("Сезоны")
         tap("Создать сезон")
         type("Название", "Лето")
-        dialog("Сохранить")
-        tap("Выбрать сезон")
+        tap("Сохранить")
+        find(hasText("Начать работу в этом сезоне") and isEnabled()).performClick()
         compose.waitUntil(15000) { started.isCompleted }
         try {
             find(hasText("Назад")).assertIsNotEnabled()
             Espresso.pressBack()
-            see("Создать сезон")
+            see("Сезон создан")
+            find(hasText("Начать работу в этом сезоне")).assertIsNotEnabled()
             compose.runOnIdle {
                 val dispatcher = compose.activity.onBackPressedDispatcher
                 dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 50f, 0f, BackEventCompat.EDGE_LEFT))
                 dispatcher.dispatchOnBackProgressed(BackEventCompat(150f, 50f, 0.8f, BackEventCompat.EDGE_LEFT))
                 dispatcher.onBackPressed()
             }
-            see("Создать сезон")
+            see("Сезон создан")
+            find(hasText("Начать работу в этом сезоне")).assertIsNotEnabled()
             find(hasText("Назад")).assertIsNotEnabled()
         } finally {
             gate.complete(Unit)
@@ -220,6 +229,7 @@ class ProductionJourneyTest {
         tap("Назад")
         see("Добавить культуру")
         tap("Назад")
+        tap("Хозяйство")
         tap("Сезоны")
         addSeason("Весна")
         potato()
@@ -253,7 +263,9 @@ class ProductionJourneyTest {
         see("В этом сезоне уже есть позиция с такой культурой и сортом")
         tap("Назад")
         dialog("Выйти")
+        tap("Хозяйство")
         tap("Сезоны")
+        tap("Действия · Весна")
         tap("Завершить")
         dialog("Завершить")
         see("Завершённый")
@@ -275,7 +287,9 @@ class ProductionJourneyTest {
         tap("Сохранить")
         dialog("Подтвердить")
         see("Позиции: 3")
+        tap("Хозяйство")
         tap("Сезоны")
+        tap("Действия · Весна")
         tap("Архивировать")
         dialog("Архивировать")
         see("Архивный")
@@ -288,6 +302,7 @@ class ProductionJourneyTest {
         dialog("Подтвердить")
         see("300 м²")
         tap("Назад")
+        tap("Хозяйство")
         tap("Сезоны")
         addSeason("Осень")
         see("Осень · Активный")
@@ -333,6 +348,7 @@ class ProductionJourneyTest {
     }
 
     @Test fun expenseConflictPreservesInputUntilExplicitReload() {
+        tap("Хозяйство")
         tap("Сезоны")
         addSeason("Весна")
         potato()
@@ -375,6 +391,7 @@ class ProductionJourneyTest {
     }
 
     @Test fun expenseJourney() {
+        tap("Хозяйство")
         tap("Сезоны")
         addSeason("Весна")
         potato()
@@ -477,7 +494,9 @@ class ProductionJourneyTest {
         see("Позиция")
         history("Всего расходов: 17,44 BYN")
         tap("Назад")
+        tap("Хозяйство")
         tap("Сезоны")
+        tap("Действия · Весна")
         tap("Завершить")
         dialog("Завершить")
         see("Завершённый")
@@ -495,6 +514,7 @@ class ProductionJourneyTest {
     }
 
     @Test fun expenseWriteBlocksBackAndRestoresEntryAfterRotation() {
+        tap("Хозяйство")
         tap("Сезоны")
         addSeason("Лето")
         potato()

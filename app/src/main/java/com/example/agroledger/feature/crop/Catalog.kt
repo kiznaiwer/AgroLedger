@@ -44,6 +44,8 @@ class NameEditor(
 ) {
     private val ui = MutableStateFlow(NameState())
     val state = ui.asStateFlow()
+    internal var session: Any? = null
+        private set
 
     fun restore(owner: String, allowed: (NameDraft) -> Boolean) {
         val draft = handle.get<NameDraft>("name")?.takeIf { handle.get<String>("owner") == owner && allowed(it) }
@@ -52,6 +54,7 @@ class NameEditor(
     }
 
     private fun set(draft: NameDraft?) {
+        session = if (draft == null) null else session ?: Any()
         handle["name"] = draft?.takeIf { it.name.length <= 32768 }
         ui.value = NameState(draft)
     }
@@ -61,7 +64,7 @@ class NameEditor(
     }
 
     fun change(name: String) {
-        if (!ui.value.writing) ui.value.draft?.let { set(it.copy(name = name, changed = true)) }
+        if (!ui.value.writing && !ui.value.discard) ui.value.draft?.let { set(it.copy(name = name, changed = true)) }
     }
 
     fun close(force: Boolean = false) {

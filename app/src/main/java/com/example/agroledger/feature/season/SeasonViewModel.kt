@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+private const val PENDING_CHOICE = "season_choice_awaiting_read"
 private const val FORM_KEY = "season_form"
 
 @HiltViewModel
@@ -30,7 +31,15 @@ class SeasonViewModel @Inject constructor(
     private val selectedSeasonStore: SelectedSeasonStore,
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(SeasonUiState(form = savedStateHandle[FORM_KEY]))
+    private var original = savedStateHandle.get<SeasonFormState>("season_original")
+    private val _uiState = MutableStateFlow(
+        savedStateHandle.get<SeasonFormState>(FORM_KEY).let { restored ->
+            SeasonUiState(form = restored, formSession = restored?.let { Any() },
+                dirty = restored != null && restored.fields() != original,
+                createdId = savedStateHandle["created_season"],
+                pendingSelectionId = savedStateHandle[PENDING_CHOICE])
+        }
+    )
     val uiState: StateFlow<SeasonUiState> = _uiState.asStateFlow()
 
     // Room and preferences can emit in either order. Only expose IDs present in the list.
@@ -41,11 +50,33 @@ class SeasonViewModel @Inject constructor(
         observeSelection()
     }
 
+    // A direct creation Visit must not reopen an already completed form on recreation.
+    internal fun startCreate() {
+        if (savedStateHandle.get<Boolean>("started") == true) return
+        savedStateHandle["started"] = true
+        openCreateForm()
+    }
+
+    private fun SeasonFormState.fields() = copy(nameError = null, endDateError = null)
+
+    private fun showCreated(id: UUID?) {
+        savedStateHandle["created_season"] = id
+        savedStateHandle.remove<UUID>(PENDING_CHOICE)
+        _uiState.update {
+            it.copy(createdId = id, retrySelectionId = null, pendingSelectionId = null, mutationError = null)
+        }
+    }
+
     @MainThread
     fun onAction(action: SeasonAction) {
-        if (_uiState.value.isWriting && action != SeasonAction.RetryLoad) return
-
+        val current = _uiState.value
+        if (current.isWriting && action != SeasonAction.RetryLoad) return
+        if (current.pendingSelectionId != null && action != SeasonAction.RetryLoad &&
+            action != SeasonAction.RetrySelection && action != SeasonAction.Later) return
+        if (current.createdId != null && action !in listOf(SeasonAction.Later, SeasonAction.RetryLoad,
+                SeasonAction.RetrySelection, SeasonAction.SelectSeason(current.createdId))) return
         when (action) {
+            SeasonAction.Later -> showCreated(null)
             SeasonAction.RetryLoad -> {
                 if (_uiState.value.list == SeasonListState.Error) observeSeasons()
             }
@@ -85,11 +116,13 @@ class SeasonViewModel @Inject constructor(
                         SeasonListState.Content(Collections.unmodifiableList(seasons.toList()))
                     }
                     _uiState.update { it.copy(list = list, selectedSeasonId = list.resolveSelection()) }
+                    reconcileSelection()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 _uiState.update { it.copy(list = SeasonListState.Error, selectedSeasonId = null) }
+                reconcileSelection()
             }
         }
     }
@@ -111,33 +144,69 @@ class SeasonViewModel @Inject constructor(
                             selectionLoad = SelectionLoad.READY,
                         )
                     }
+                    reconcileSelection()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 storedSeasonId = null
                 _uiState.update { it.copy(selectedSeasonId = null, selectionLoad = SelectionLoad.ERROR) }
+                reconcileSelection()
             }
         }
     }
 
+    // A successful write is not evidence that a corresponding row has been observed.
+    // Reconcile on both streams, including their retries, regardless of emission order.
+    private fun reconcileSelection() {
+        val state = _uiState.value
+        val target = state.pendingSelectionId ?: return
+        if (state.selectionLoad == SelectionLoad.READY && state.selectedSeasonId == target) {
+            if (state.createdId == target) showCreated(null)
+            else savedStateHandle.remove<UUID>(PENDING_CHOICE)
+            _uiState.update { it.copy(pendingSelectionId = null, isWriting = false) }
+        } else if (state.selectionLoad == SelectionLoad.ERROR || state.rows.none { it.id == target }) {
+            // Release Back and read retries, but keep the target and reject all further writes.
+            _uiState.update { it.copy(isWriting = false) }
+        }
+    }
+
     private fun selectSeason(id: UUID) {
-        val list = _uiState.value.list as? SeasonListState.Content ?: return
-        if (list.seasons.none { it.id == id }) return
+        val state = _uiState.value
+        if (state.rows.none { it.id == id }) return
+        if (state.selectionLoad == SelectionLoad.READY && state.selectedSeasonId == id) {
+            if (state.createdId == id) showCreated(null)
+            else _uiState.update { it.copy(retrySelectionId = null, mutationError = null) }
+            return
+        }
 
         performWrite {
-            selectedSeasonStore.selectSeason(id)
-            if (_uiState.value.selectionLoad == SelectionLoad.ERROR) observeSelection()
+            try {
+                selectedSeasonStore.selectSeason(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _uiState.update { it.copy(retrySelectionId = id) }
+                throw failure
+            }
+            savedStateHandle[PENDING_CHOICE] = id
+            _uiState.update { it.copy(pendingSelectionId = id) }
+            if (state.selectionLoad == SelectionLoad.ERROR && uiState.value.selectionLoad == SelectionLoad.ERROR) {
+                observeSelection()
+            }
+            reconcileSelection()
         }
     }
 
     private fun openCreateForm() {
         if (_uiState.value.form != null) return
+        val today = LocalDate.now()
         setForm(
             SeasonFormState(
                 id = UUID.randomUUID(),
                 mode = SeasonFormMode.CREATE,
-                startDate = LocalDate.now(),
+                startDate = today,
+                name = "Сезон ${today.year}",
             ),
         )
     }
@@ -170,8 +239,16 @@ class SeasonViewModel @Inject constructor(
     }
 
     private fun setForm(form: SeasonFormState?) {
-        savedStateHandle[FORM_KEY] = form?.takeIf { it.canRestoreDraft }
-        _uiState.update { it.copy(form = form, mutationError = null) }
+        val previous = _uiState.value
+        if (previous.form == null || form == null) original = form
+        val small = form?.takeIf { it.canRestoreDraft }
+        savedStateHandle[FORM_KEY] = small
+        savedStateHandle["season_original"] = original?.takeIf { small != null && it.canRestoreDraft }
+        val session = if (form == null) null else previous.formSession ?: Any()
+        _uiState.update {
+            it.copy(form = form, formSession = session, dirty = form != null && form.fields() != original,
+                mutationError = null, retrySelectionId = null)
+        }
     }
 
     private fun editForm(edit: (SeasonFormState) -> SeasonFormState) {
@@ -198,7 +275,11 @@ class SeasonViewModel @Inject constructor(
         mutation: suspend () -> SeasonMutationResult,
     ) = performWrite {
         when (val result = mutation()) {
-            is SeasonMutationResult.Success -> if (formSubmission) setForm(null)
+            is SeasonMutationResult.Success -> if (formSubmission) {
+                val created = uiState.value.form?.mode == SeasonFormMode.CREATE
+                setForm(null)
+                if (created) showCreated(result.season.id)
+            }
             is SeasonMutationResult.Failure -> _uiState.update {
                 it.copy(mutationError = SeasonMutationError.Rejected(result.reason))
             }
@@ -219,7 +300,7 @@ class SeasonViewModel @Inject constructor(
     }
 
     private fun performWrite(write: suspend () -> Unit) {
-        _uiState.update { it.copy(isWriting = true, mutationError = null) }
+        _uiState.update { it.copy(isWriting = true, mutationError = null, retrySelectionId = null) }
         viewModelScope.launch {
             try {
                 write()
@@ -228,7 +309,7 @@ class SeasonViewModel @Inject constructor(
             } catch (_: Exception) {
                 _uiState.update { it.copy(mutationError = SeasonMutationError.Unexpected) }
             } finally {
-                _uiState.update { it.copy(isWriting = false) }
+                _uiState.update { if (it.pendingSelectionId == null) it.copy(isWriting = false) else it }
             }
         }
     }
