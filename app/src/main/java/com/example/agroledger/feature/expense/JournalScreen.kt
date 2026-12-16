@@ -2,6 +2,7 @@ package com.example.agroledger.feature.expense
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,7 +19,6 @@ import com.example.agroledger.domain.validation.MassUnit
 import com.example.agroledger.feature.productioncycle.*
 import com.example.agroledger.feature.season.displayText
 import java.util.UUID
-import androidx.compose.foundation.lazy.LazyListScope
 
 @Composable
 internal fun ExpenseInfo(row: ExpenseDetails) {
@@ -53,7 +53,7 @@ internal fun HarvestInfo(row: HarvestDetails, showPosition: Boolean = true) {
 }
 
 @Composable
-private fun JournalModes(selected: JournalMode, select: (JournalMode) -> Unit) {
+internal fun JournalModes(selected: JournalMode, select: (JournalMode) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         JournalMode.entries.forEach { mode ->
             val label = when (mode) {
@@ -91,12 +91,76 @@ private fun JournalTotals(s: JournalState) {
     }))
 }
 
+// The root VM outlives the dialog. Only the opening owns a token, never a draft value.
+internal class FilterEditor(val vm: JournalViewModel) {
+    var session by mutableStateOf<Any?>(null)
+        private set
+
+    fun open() {
+        if (vm.state.value.editing != null) return
+        vm.edit()
+        if (vm.state.value.editing != null) session = Any()
+    }
+
+    fun apply() {
+        vm.apply()
+        if (vm.state.value.editing == null) session = null
+    }
+
+    fun close() {
+        if (session == null) return
+        session = null
+        vm.cancel()
+    }
+}
+
+@Composable
+internal fun rememberFilterEditor(vm: JournalViewModel): FilterEditor {
+    val editor = remember(vm) { FilterEditor(vm) }
+    DisposableEffect(editor) { onDispose { editor.close() } }
+    return editor
+}
+
+@Composable
+internal fun FilterActions(editor: FilterEditor, s: JournalState, active: () -> Boolean = { true }) {
+    OutlinedButton({ if (active()) editor.open() }) { Text(str(R.string.filters)) }
+    if (s.applied.active) TextButton({ if (active()) editor.vm.reset() }) { Text(str(R.string.reset_filters)) }
+}
+
+internal fun LazyListScope.journalRows(
+    vm: JournalViewModel,
+    s: JournalState,
+    edit: (UUID) -> Unit,
+    editHarvest: (UUID) -> Unit,
+) {
+    val season = s.season
+    if (!s.failed && !s.loading && season != null) item { JournalTotals(s) }
+    items(s.rows, key = { it.key }) { entry ->
+        Card({
+            if (vm.state.value.season?.id == season?.id && entry in vm.state.value.rows) {
+                when (entry) {
+                    is JournalRow.Cost -> edit(entry.row.expense.id)
+                    is JournalRow.Collection -> editHarvest(entry.row.harvest.id)
+                }
+            }
+        }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                when (entry) {
+                    is JournalRow.Cost -> ExpenseInfo(entry.row)
+                    is JournalRow.Collection -> HarvestInfo(entry.row)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun JournalScreen(vm: JournalViewModel, back: () -> Unit, categories: () -> Unit,
                   create: (UUID) -> Unit, edit: (UUID) -> Unit,
                   createHarvest: (UUID) -> Unit, editHarvest: (UUID) -> Unit) {
     val s = vm.state.collectAsStateWithLifecycle().value
     val season = s.season
+    val filters = rememberFilterEditor(vm)
     var choice by remember(season?.id, s.mode, s.failed, s.loading) { mutableStateOf<Any?>(null) }
     fun add(action: (UUID) -> Unit) {
         val current = vm.state.value
@@ -122,31 +186,13 @@ fun JournalScreen(vm: JournalViewModel, back: () -> Unit, categories: () -> Unit
                                 JournalMode.EXPENSES -> Button({ add(create) }) { Text(str(R.string.add_expense)) }
                                 JournalMode.HARVEST -> Button({ add(createHarvest) }) { Text(str(R.string.details_add_harvest)) }
                             }
-                            OutlinedButton(vm::edit) { Text(str(R.string.filters)) }
-                            if (s.applied.active) TextButton(vm::reset) { Text(str(R.string.reset_filters)) }
+                            FilterActions(filters, s)
                         }
                     }
                 }
                 TextButton(categories) { Text(str(R.string.expense_categories)) }
             }
-            if (!s.failed && !s.loading && season != null) item { JournalTotals(s) }
-            items(s.rows, key = { it.key }) { entry ->
-                Card({
-                    if (vm.state.value.season?.id == season?.id && entry in vm.state.value.rows) {
-                        when (entry) {
-                            is JournalRow.Cost -> edit(entry.row.expense.id)
-                            is JournalRow.Collection -> editHarvest(entry.row.harvest.id)
-                        }
-                    }
-                }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Column(Modifier.padding(16.dp)) {
-                        when (entry) {
-                            is JournalRow.Cost -> ExpenseInfo(entry.row)
-                            is JournalRow.Collection -> HarvestInfo(entry.row)
-                        }
-                    }
-                }
-            }
+            journalRows(vm, s, edit, editHarvest)
         }
     }
     val dialog = choice
@@ -169,37 +215,66 @@ fun JournalScreen(vm: JournalViewModel, back: () -> Unit, categories: () -> Unit
             },
             confirmButton = { TextButton({ if (choice === dialog) choice = null }) { Text(str(R.string.season_cancel)) } })
     }
-    s.editing?.let { FilterDialog(vm, s, it) }
+    FilterDialog(filters, s)
 }
 
 @Composable
-private fun FilterDialog(vm: JournalViewModel, s: JournalState, f: ExpenseFilter) {
-    AlertDialog(onDismissRequest = vm::cancel, title = { Text(str(R.string.filters)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                FilterField(f.cycle != null, R.string.clear_position_filter, { vm.change(f.copy(cycle = null)) }) {
-                    ExpenseChoice(R.string.details, s.positions.options(), f.cycle, R.string.any_choice) {
-                        vm.change(f.copy(cycle = it))
-                    }
-                }
-                if (s.mode == JournalMode.EXPENSES) {
-                    FilterField(f.category != null, R.string.clear_category_filter, { vm.change(f.copy(category = null)) }) {
-                        ExpenseChoice(R.string.category, s.categories.map { it.id to it.name }, f.category, R.string.any_choice) {
-                            vm.change(f.copy(category = it))
+internal fun FilterDialog(editor: FilterEditor, s: JournalState, active: () -> Boolean = { true }) {
+    val token = editor.session ?: return
+    val f = s.editing ?: return
+    val vm = editor.vm
+
+    fun dispatch(action: (ExpenseFilter) -> Unit) {
+        val current = vm.state.value
+        val draft = current.editing ?: return
+        if (editor.session === token && active() && current.mode == s.mode &&
+            current.season?.id == f.season && draft.season == f.season) {
+            action(draft)
+        }
+    }
+
+    key(token) {
+        DisposableEffect(editor, token) {
+            onDispose { if (editor.session === token) editor.close() }
+        }
+        AlertDialog(onDismissRequest = { dispatch { editor.close() } }, title = { Text(str(R.string.filters)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    FilterField(f.cycle != null, R.string.clear_position_filter, {
+                        dispatch { vm.change(it.copy(cycle = null)) }
+                    }) {
+                        ExpenseChoice(R.string.details, s.positions.options(), f.cycle, R.string.any_choice) { id ->
+                            dispatch { vm.change(it.copy(cycle = id)) }
                         }
                     }
-                    TypeOptions(f.type, true) { vm.change(f.copy(type = it.takeUnless { it == f.type })) }
+                    if (s.mode == JournalMode.EXPENSES) {
+                        FilterField(f.category != null, R.string.clear_category_filter, {
+                            dispatch { vm.change(it.copy(category = null)) }
+                        }) {
+                            ExpenseChoice(R.string.category, s.categories.map { it.id to it.name },
+                                f.category, R.string.any_choice) { id ->
+                                dispatch { vm.change(it.copy(category = id)) }
+                            }
+                        }
+                        TypeOptions(f.type, true) { type ->
+                            dispatch { draft -> vm.change(draft.copy(type = type.takeUnless { it == draft.type })) }
+                        }
+                    }
+                    FilterField(f.from != null, R.string.clear_period_start, {
+                        dispatch { vm.change(it.copy(from = null)) }
+                    }) {
+                        DateField(R.string.period_start, f.from) { date -> dispatch { vm.change(it.copy(from = date)) } }
+                    }
+                    FilterField(f.to != null, R.string.clear_period_end, {
+                        dispatch { vm.change(it.copy(to = null)) }
+                    }) {
+                        DateField(R.string.period_end, f.to) { date -> dispatch { vm.change(it.copy(to = date)) } }
+                    }
+                    if (s.invalidPeriod) ErrorLabel(R.string.season_error_date_range)
+                    TextButton({ dispatch { vm.resetDraft() } }) { Text(str(R.string.reset_filters)) }
                 }
-                FilterField(f.from != null, R.string.clear_period_start, { vm.change(f.copy(from = null)) }) {
-                    DateField(R.string.period_start, f.from) { vm.change(f.copy(from = it)) }
-                }
-                FilterField(f.to != null, R.string.clear_period_end, { vm.change(f.copy(to = null)) }) {
-                    DateField(R.string.period_end, f.to) { vm.change(f.copy(to = it)) }
-                }
-                if (s.invalidPeriod) ErrorLabel(R.string.season_error_date_range)
-                TextButton(vm::resetDraft) { Text(str(R.string.reset_filters)) }
-            }
-        },
-        confirmButton = { TextButton(vm::apply) { Text(str(R.string.apply_filter)) } },
-        dismissButton = { TextButton(vm::cancel) { Text(str(R.string.season_cancel)) } })
+            },
+            confirmButton = { TextButton({ dispatch { editor.apply() } }) { Text(str(R.string.apply_filter)) } },
+            dismissButton = { TextButton({ dispatch { editor.close() } }) { Text(str(R.string.season_cancel)) } })
+    }
 }

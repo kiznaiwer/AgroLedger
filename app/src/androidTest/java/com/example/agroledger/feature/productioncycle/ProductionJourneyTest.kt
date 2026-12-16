@@ -167,7 +167,8 @@ class ProductionJourneyTest {
     }
 
     private fun potato() {
-        tap("Создать позицию")
+        tap("Культуры")
+        tap("Добавить культуру")
         tap("Культура: Выберите культуру")
         type("Поиск по названию", "Картофель")
         dialog("Картофель")
@@ -211,6 +212,7 @@ class ProductionJourneyTest {
             assertEquals(null, selection.selectedSeasonId.first())
         }
         see("Сезонов пока нет")
+        tap("Хозяйство")
         tap("Справочники")
         type("Поиск по названию", "Картофель")
         tap("Сорта · Картофель")
@@ -229,7 +231,9 @@ class ProductionJourneyTest {
         see("15,25")
         see("Сорт: Гала")
         tap("Сохранить")
+        tap("Обзор")
         see("Суммарная площадь позиций: 1525 м²")
+        tap("Культуры")
         tap("Гала")
         tap("Редактировать")
         type("Площадь", "1")
@@ -255,7 +259,8 @@ class ProductionJourneyTest {
         see("Завершённый")
         tap("Назад")
         see("Весна · Завершённый")
-        tap("Создать позицию")
+        tap("Культуры")
+        tap("Добавить культуру")
         tap("Добавить культуру")
         type("Название", "Тестовая")
         dialog("Сохранить")
@@ -319,7 +324,8 @@ class ProductionJourneyTest {
     }
 
     private fun fromJournal(amount: String, type: String, note: String) {
-        tap("Добавить расход")
+        tap("+ Операция")
+        tap("Расход")
         tap("Позиция: Выберите позицию")
         dialog("Картофель · Без сорта")
         newExpense(amount, type, note)
@@ -333,7 +339,7 @@ class ProductionJourneyTest {
         type("Площадь", "1")
         tap("Сохранить")
         see("Позиции: 1")
-        tap("Операции")
+        tap("Журнал")
         tap("Расходы")
         see("Расходов пока нет")
         fromJournal("1,23", "Производственный", "Первая запись")
@@ -382,7 +388,7 @@ class ProductionJourneyTest {
         type("Площадь", "2")
         tap("Сохранить")
         see("Позиции: 2")
-        tap("Операции")
+        tap("Журнал")
         tap("Расходы")
         see("Расходов пока нет")
         fromJournal("12,34", "Производственный", "Посадка")
@@ -416,7 +422,7 @@ class ProductionJourneyTest {
         see("Производственные: 0,00 BYN")
         tap("Сбросить фильтры")
         see("Всего расходов: 17,44 BYN")
-        tap("Назад")
+        tap("Культуры")
         tap("Гала")
         see("Всего расходов: 0,00 BYN")
         tap("Добавить расход")
@@ -436,9 +442,10 @@ class ProductionJourneyTest {
         tap("Сохранить")
         see("300 м²")
         tap("Назад")
-        tap("Операции")
+        tap("Журнал")
         tap("Расходы")
         see("Всего расходов: 18,44 BYN")
+        tap("Хозяйство")
         tap("Категории расходов")
         type("Поиск по названию", "Запчасти")
         find(hasText("Запчасти") and hasClickAction() and !hasSetTextAction()).performClick()
@@ -452,9 +459,9 @@ class ProductionJourneyTest {
         dialog("Картофель · Без сорта")
         type("Сумма, BYN", "2")
         tap("Сохранить")
-        see("Операции")
+        find(hasText("Журнал") and isSelected())
         history("Всего расходов: 19,44 BYN")
-        tap("Назад")
+        tap("Культуры")
         tap("Гала")
         see("Расходов пока нет")
         tap("Назад")
@@ -475,7 +482,7 @@ class ProductionJourneyTest {
         dialog("Завершить")
         see("Завершённый")
         tap("Назад")
-        tap("Операции")
+        tap("Журнал")
         tap("Расходы")
         see("Всего расходов: 17,44 BYN")
         fromJournal("0", "Производственный", "Нулевой")
@@ -544,6 +551,7 @@ class ProductionJourneyTest {
             cycles.create(cycle, season, crop.id, null, 100)
         }
         see("Позиции: 1")
+        tap("Культуры")
         return cycle
     }
 
@@ -618,13 +626,13 @@ class ProductionJourneyTest {
 
     @Test fun mixedJournalCreatesEditsAndDeletesLastHarvestAfterConfirmation() {
         val id = harvestPosition()
-        tap("Операции")
+        tap("Журнал")
         tap("Расходы")
         fromJournal("5,01", "Производственный", "Семена")
         see("Всего расходов: 5,01 BYN")
         tap("Все")
-        tap("Добавить")
-        dialog("Урожай")
+        tap("+ Операция")
+        find(hasText("Урожай") and hasClickAction() and !isSelectable()).performClick()
         tap("Позиция: Выберите позицию")
         dialog("Картофель · Без сорта")
         type("Сколько собрали?", "3")
@@ -640,7 +648,8 @@ class ProductionJourneyTest {
         tap("Сохранить")
         history("Всего урожая: 4 кг")
         tap("Урожай")
-        see("Добавить урожай")
+        find(hasText("Урожай") and isSelected())
+        find(hasText("+ Операция") and hasClickAction()).assertIsEnabled()
         compose.onNodeWithText("Всего расходов: 5,01 BYN").assertDoesNotExist()
         runBlocking { assertTrue(cycles.setHarvestCompletedOn(id, LocalDate.now(clock)) is HarvestResult.Success) }
         history("Выкопали").performClick()

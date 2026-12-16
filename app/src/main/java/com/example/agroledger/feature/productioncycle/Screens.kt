@@ -2,6 +2,7 @@ package com.example.agroledger.feature.productioncycle
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -67,6 +68,21 @@ private fun Position(row: ProductionCycleDetails) {
 }
 
 @Composable
+internal fun OverviewTotals(s: Overview) {
+    Text(str(R.string.positions, s.positions.data.orEmpty().size))
+    Text(str(R.string.total, s.total.toString()))
+    if (s.positions.data.isNullOrEmpty()) Text(str(R.string.no_positions))
+}
+
+internal fun LazyListScope.cultureRows(s: Overview, details: (UUID) -> Unit) {
+    items(s.positions.data.orEmpty(), key = { it.cycle.id.toString() }) { row ->
+        Card({ details(row.cycle.id) }, Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) { Position(row) }
+        }
+    }
+}
+
+@Composable
 fun OverviewScreen(vm: OverviewViewModel, seasons: () -> Unit, catalog: () -> Unit,
                    create: (UUID) -> Unit, details: (UUID) -> Unit, operations: () -> Unit) {
     val s by vm.state.collectAsStateWithLifecycle()
@@ -97,20 +113,12 @@ fun OverviewScreen(vm: OverviewViewModel, seasons: () -> Unit, catalog: () -> Un
                         when {
                             s.positions.loading -> CircularProgressIndicator()
                             s.positions.failed -> Retry(vm::retry)
-                            else -> {
-                                Text(str(R.string.positions, s.positions.data.orEmpty().size))
-                                Text(str(R.string.total, s.total.toString()))
-                                if (s.positions.data.isNullOrEmpty()) Text(str(R.string.no_positions))
-                            }
+                            else -> OverviewTotals(s)
                         }
                     }
                 }
             }
-            items(s.positions.data.orEmpty(), key = { it.cycle.id.toString() }) { row ->
-                Card({ details(row.cycle.id) }, Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) { Position(row) }
-                }
-            }
+            cultureRows(s, details)
         }
     }
 }
