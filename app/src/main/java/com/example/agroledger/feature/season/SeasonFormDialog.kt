@@ -210,6 +210,7 @@ internal fun CalendarDialog(
     properties: DialogProperties,
     onDismiss: () -> Unit,
     onSelect: (LocalDate) -> Unit,
+    cancelModifier: @Composable () -> Modifier = { Modifier },
 ) {
     val defaultYears = DatePickerDefaults.YearRange
     val state = rememberDatePickerState(
@@ -230,7 +231,7 @@ internal fun CalendarDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isWriting) {
+            TextButton(onClick = onDismiss, modifier = cancelModifier(), enabled = !isWriting) {
                 Text(stringResource(R.string.season_cancel))
             }
         },

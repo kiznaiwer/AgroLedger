@@ -1,6 +1,10 @@
 package com.example.agroledger.feature.navigation
 
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.example.agroledger.feature.operation.FormLayer
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -154,32 +158,46 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
             fun navigate(target: NavKey) {
                 if (vm.canNavigate(id)) nav.open(owner, target)
             }
-            DetailsScreen(vm, id, (route as? CulturePage)?.page ?: CultureSection.Card,
-                { nav.active(owner) }, owner.back, { navigate(CulturePage(id.toString(), it)) },
-                { navigate(Edit(id.toString())) },
-                { navigate(ExpenseRoute(ExpenseMode.CYCLE, id.toString())) },
-                { navigate(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
-                { navigate(HarvestRoute(HarvestMode.CYCLE, id.toString())) },
-                { navigate(HarvestRoute(HarvestMode.EDIT, it.toString())) })
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) {
+                    DetailsScreen(vm, id, (route as? CulturePage)?.page ?: CultureSection.Card,
+                        { nav.active(owner) }, owner.back, { navigate(CulturePage(id.toString(), it)) },
+                        { navigate(Edit(id.toString())) },
+                        { navigate(ExpenseRoute(ExpenseMode.CYCLE, id.toString())) },
+                        { navigate(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
+                        { navigate(HarvestRoute(HarvestMode.CYCLE, id.toString())) },
+                        { navigate(HarvestRoute(HarvestMode.EDIT, it.toString())) })
+                }
+                nav.notice?.takeIf { it.source === visit }?.let { notice ->
+                    val summary = nav.overview?.collectAsStateWithLifecycle()?.value
+                    Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal +
+                        WindowInsetsSides.Bottom)).imePadding().padding(horizontal = 16.dp)) {
+                        SavedMessage(nav, notice, notice.reason(summary?.season?.id, cycle = id),
+                            { nav.active(owner) && vm.canNavigate(id) }, { navigate(it) })
+                    }
+                }
+            }
         }
         is HarvestRoute -> {
             val vm = hiltViewModel<HarvestFormViewModel>()
+            val layer = remember(vm) { FormLayer() }
             val owner = nav.bind(visit, vm) {
-                if (nav.active(it) && !vm.state.value.writing) vm.leave()
+                if (nav.active(it) && !vm.state.value.writing && !layer.close()) vm.leave()
             }
-            HarvestScreen(vm, route.mode, requireNotNull(id), owner.back) {
+            HarvestScreen(vm, route.mode, requireNotNull(id), layer, { nav.active(owner) }, owner.back) {
                 val state = vm.state.value
-                if (state.finished && !state.writing) nav.pop(owner, vm)
+                if (state.finished && !state.writing) nav.complete(owner, vm, state.outcome)
             }
         }
         is ExpenseRoute -> {
             val vm = hiltViewModel<ExpenseFormViewModel>()
+            val layer = remember(vm) { FormLayer() }
             val owner = nav.bind(visit, vm) {
-                if (nav.active(it) && !vm.state.value.writing && vm.editor.state.value.draft == null) vm.leave()
+                if (nav.active(it) && !vm.state.value.writing && vm.editor.state.value.draft == null && !layer.close()) vm.leave()
             }
-            ExpenseScreen(vm, route.mode, requireNotNull(id), owner.back) {
+            ExpenseScreen(vm, route.mode, requireNotNull(id), layer, { nav.active(owner) }, owner.back) {
                 val state = vm.state.value
-                if (state.finished && !state.writing && vm.editor.state.value.draft == null) nav.pop(owner, vm)
+                if (state.finished && !state.writing && vm.editor.state.value.draft == null) nav.complete(owner, vm, state.outcome)
             }
         }
         is Create, is Edit -> {

@@ -1,0 +1,18 @@
+<resources>
+    <string name="op_production">На выращивание</string>
+    <string name="op_selling">На продажу</string>
+    <string name="op_type_hint">Выберите назначение расхода независимо от категории.</string>
+    <string name="op_fields">Все поля, кроме комментария, обязательны</string>
+    <string name="op_byn">BYN</string>
+    <string name="op_hide_comment">Свернуть комментарий</string>
+    <string name="op_show_comment">Показать комментарий</string>
+    <string name="op_total">Всего собрано после записи</string>
+    <string name="op_estimate">Предварительный расчёт. Итог может измениться при сохранении.</string>
+    <string name="op_preview_failed">Не удалось рассчитать общий урожай</string>
+    <string name="op_saved">Запись сохранена</string>
+    <string name="op_open">Открыть запись</string>
+    <string name="op_other_season">Запись относится к другому сезону.</string>
+    <string name="op_other_cycle">Запись относится к другой культуре.</string>
+    <string name="op_filtered">Запись не подходит под выбранные фильтры журнала.</string>
+    <string name="op_mode">В этом режиме журнала записи такого типа скрыты.</string>
+</resources>

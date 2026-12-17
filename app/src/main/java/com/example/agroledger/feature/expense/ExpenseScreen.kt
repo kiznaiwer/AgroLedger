@@ -1,13 +1,13 @@
 package com.example.agroledger.feature.expense
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource as str
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.agroledger.R
 import com.example.agroledger.domain.model.*
@@ -15,10 +15,10 @@ import com.example.agroledger.feature.crop.DirectoryList
 import com.example.agroledger.feature.crop.DirectoryNameDialog
 import com.example.agroledger.feature.productioncycle.*
 import java.util.UUID
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.KeyboardType
 import com.example.agroledger.domain.validation.MoneyError
+import com.example.agroledger.feature.operation.*
+import com.example.agroledger.ui.components.AgroCard
+import com.example.agroledger.ui.theme.Spacing
 
 @Composable
 fun CategoriesScreen(vm: CategoriesViewModel, back: () -> Unit) {
@@ -37,57 +37,90 @@ fun CategoriesScreen(vm: CategoriesViewModel, back: () -> Unit) {
 }
 
 @Composable
-private fun CategoryDialog(editor: CategoryEditor) {
+private fun CategoryDialog(editor: CategoryEditor, active: () -> Boolean = { true }) {
     val s = editor.state.collectAsStateWithLifecycle().value
     val d = s.draft ?: return
     val token = editor.session ?: return
     DirectoryNameDialog(token, d.name, if (d.editing) R.string.rename else R.string.add_category,
         s.writing, s.discard, s.error,
-        { editor.session === token && !editor.state.value.writing && editor.state.value.discard == s.discard },
+        { active() && editor.session === token && (!s.discard || editor.state.value === s) && !editor.state.value.writing && editor.state.value.discard == s.discard },
         editor::change, editor::save, editor::close, editor::keep)
 }
 
 @Composable
-fun ExpenseScreen(vm: ExpenseFormViewModel, mode: ExpenseMode, owner: UUID, back: () -> Unit, done: () -> Unit) {
-    LaunchedEffect(mode, owner) { vm.start(mode, owner) }
-    val s by vm.state.collectAsStateWithLifecycle()
+internal fun ExpenseScreen(
+    vm: ExpenseFormViewModel, mode: ExpenseMode, owner: UUID, layer: FormLayer,
+    active: () -> Boolean, back: () -> Unit, done: () -> Unit,
+) {
+    LaunchedEffect(vm, mode, owner) { vm.start(mode, owner) }
+    val s = vm.state.collectAsStateWithLifecycle().value
     val editor by vm.editor.state.collectAsStateWithLifecycle()
     val d = s.draft
     val choices = s.choices.data
-    BackHandler(onBack = back)
-    LaunchedEffect(s.finished, s.writing) { if (s.finished && !s.writing) done() }
-    Page(str(if (mode == ExpenseMode.EDIT) R.string.edit_expense else R.string.new_expense), back,
-        backEnabled = !s.writing && editor.draft == null) {
+    val missing = d == null || choices == null || when (mode) {
+        ExpenseMode.CYCLE -> choices.origin?.seasonId != d.season
+        ExpenseMode.EDIT -> choices.existing?.expense?.id != owner
+        ExpenseMode.SEASON -> choices.seasons.none { it.id == owner }
+    }
+    val shown = s.session
+    val interaction = remember(s.session, s.writing, s.pending, layer.opening, s.prompt, editor.draft?.id) { Any() }
+    val latest by rememberUpdatedState(interaction)
+    fun available(): Boolean {
+        val now = vm.state.value
+        return latest === interaction && active() && now.session === shown && !now.writing && !now.finished &&
+            now.pending == null && !now.discard && !now.reloadRequested && vm.editor.state.value.draft == null &&
+            now.choices.data?.existing == choices?.existing && now.choices.data?.origin == choices?.origin &&
+            now.choices.data?.seasons == choices?.seasons && now.positions == s.positions && now.conflict == s.conflict
+    }
+    fun current() = available() && vm.state.value.choices == s.choices
+    fun ready() = current() && layer.opening == null
+    val blocked = s.writing || s.finished || editor.draft != null || s.discard || s.reloadRequested ||
+        s.pending != null || layer.opening != null
+    LaunchedEffect(s.finished, s.writing) { if (s.finished && !s.writing && active()) done() }
+    val canSave = !missing && !s.conflict && !s.positions.data.isNullOrEmpty() &&
+        choices?.seasons?.any { it.id == d?.season } == true
+    OperationForm(if (mode == ExpenseMode.EDIT) R.string.edit_expense else R.string.new_expense,
+        { if (ready()) back() }, active, blocked, s.writing, canSave,
+        if (missing) null else ({ if (ready() && canSave) vm.save() })) {
         when {
-            s.choices.loading -> CircularProgressIndicator()
-            s.choices.failed -> Retry(vm::retry)
-            d == null || choices == null || (mode == ExpenseMode.EDIT && choices.existing == null) ->
-                if (s.writing || s.finished) CircularProgressIndicator() else ErrorLabel(R.string.missing)
-            mode == ExpenseMode.CYCLE && choices.origin?.seasonId != d.season -> ErrorLabel(R.string.missing_position)
-            else -> ExpenseFields(vm, s, choices, d)
+            s.choices.loading || s.finished -> CircularProgressIndicator()
+            s.choices.failed -> Retry({ if (ready()) vm.retry() })
+            missing -> if (s.writing) CircularProgressIndicator()
+                else ErrorLabel(if (mode == ExpenseMode.CYCLE) R.string.missing_position else R.string.missing)
+            else -> ExpenseFields(vm, s, choices, d, layer, !blocked, { current() }, { ready() },
+                editor.draft != null, { available() })
         }
     }
-    CategoryDialog(vm.editor)
-    if (s.discard) Confirm(R.string.discard, R.string.leave, { vm.leave(true) }, vm::cancel)
-    if (s.reloadRequested) {
-        Confirm(R.string.reload_expense_question, R.string.reload_expense, vm::confirmReload, vm::cancel) {
-            Text(str(R.string.reload_expense_warning))
+    CategoryDialog(vm.editor) { active() && vm.state.value.session === shown && layer.opening == null }
+    s.prompt?.let { token ->
+        key(token) {
+            fun valid() = active() && vm.state.value.prompt === token
+            val cancel = { if (valid()) vm.cancel() }
+            if (s.discard) OperationConfirm(R.string.discard, R.string.leave, {
+                if (valid() && vm.state.value.discard) vm.leave(true)
+            }, cancel)
+            if (s.reloadRequested) OperationConfirm(R.string.reload_expense_question, R.string.reload_expense,
+                { if (valid()) vm.confirmReload() }, cancel) { Text(str(R.string.reload_expense_warning)) }
         }
     }
     s.pending?.let { pending ->
-        val deletion = pending.action as? ExpenseAction.Delete
-        if (deletion != null && pending.missing.isEmpty()) {
-            Confirm(R.string.delete_question, R.string.delete_action, { vm.confirm(pending) }, vm::cancel) {
-                Text(deletion.row.seasonName)
-                ExpenseInfo(deletion.row)
-                Text(str(R.string.expense_id, deletion.row.expense.id.toString()))
-            }
-        } else {
-            Confirm(R.string.confirm, R.string.accept, { vm.confirm(pending) }, vm::cancel) {
-                Text(str(if (deletion == null) R.string.save_expense else R.string.delete_expense))
-                pending.missing.forEach { pair ->
-                    val season = choices?.seasons?.find { it.id == pair.seasonId }
-                    Text(status(season?.name ?: pair.seasonId.toString(), pair.status))
+        key(pending.identity) {
+            val accept = { if (active()) vm.confirm(pending) }
+            val cancel = { if (active() && vm.state.value.pending === pending) vm.cancel() }
+            val deletion = pending.action as? ExpenseAction.Delete
+            if (deletion != null && pending.missing.isEmpty()) {
+                OperationConfirm(R.string.delete_question, R.string.delete_action, accept, cancel) {
+                    Text(deletion.row.seasonName)
+                    ExpenseInfo(deletion.row)
+                    Text(str(R.string.expense_id, deletion.row.expense.id.toString()))
+                }
+            } else {
+                OperationConfirm(R.string.confirm, R.string.accept, accept, cancel) {
+                    Text(str(if (deletion == null) R.string.save_expense else R.string.delete_expense))
+                    pending.missing.forEach { pair ->
+                        val season = choices?.seasons?.find { it.id == pair.seasonId }
+                        Text(status(season?.name ?: pair.seasonId.toString(), pair.status))
+                    }
                 }
             }
         }
@@ -95,55 +128,77 @@ fun ExpenseScreen(vm: ExpenseFormViewModel, mode: ExpenseMode, owner: UUID, back
 }
 
 @Composable
-private fun ExpenseFields(vm: ExpenseFormViewModel, s: ExpenseFormState, data: ExpenseChoices, d: ExpenseDraft) {
-    val enabled = !s.writing && !s.finished
+private fun ExpenseFields(
+    vm: ExpenseFormViewModel, s: ExpenseFormState, data: ExpenseChoices, d: ExpenseDraft,
+    layer: FormLayer, enabled: Boolean, current: () -> Boolean, ready: () -> Boolean,
+    inlineOpen: Boolean, inlineAvailable: () -> Boolean,
+) {
+    val triggers = FormTriggers(layer) {
+        val now = vm.state.value
+        FormFocus(now.session, now.choices.data?.version, now.conflict)
+    }
     val season = data.seasons.find { it.id == d.season }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    AgroCard {
         if (d.mode == ExpenseMode.EDIT) {
             data.existing?.let { Text(str(R.string.source_season, status(it.seasonName, it.seasonStatus))) }
-            ExpenseChoice(R.string.target_season, data.seasons.map { it.id to status(it.name, it.status) },
-                d.season, R.string.season_select, enabled, vm::season)
+            OperationChoice(R.string.target_season, data.seasons.map { it.id to status(it.name, it.status) },
+                d.season, R.string.season_select, triggers, enabled, current, vm::season)
         } else if (season != null) Text(status(season.name, season.status))
-        else ErrorLabel(R.string.season_error_not_found)
-        when {
-            s.positions.failed -> Retry(vm::retry)
-            s.positions.loading -> CircularProgressIndicator()
-            s.positions.data.isNullOrEmpty() -> Text(str(R.string.no_positions))
-            else -> ExpenseChoice(R.string.details, s.positions.data.options(), d.cycle,
-                R.string.choose_position, enabled, vm::cycle)
+        if (season == null) ErrorLabel(R.string.season_error_not_found)
+        val rows = s.positions.data
+        key(d.season) {
+            when {
+                s.positions.failed -> Retry({ if (ready()) vm.retry() })
+                s.positions.loading -> CircularProgressIndicator()
+                rows.isNullOrEmpty() -> Text(str(R.string.no_positions))
+                else -> OperationChoice(R.string.details, rows.options(), d.cycle, R.string.choose_position,
+                    triggers, enabled, current, vm::cycle)
+            }
         }
-        OutlinedTextField(d.amount, vm::amount, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            isError = s.moneyError != null, label = { Text(str(R.string.amount)) })
-        s.moneyError?.let {
-            ErrorLabel(when (it) {
-                MoneyError.EMPTY -> R.string.money_empty
-                MoneyError.NEGATIVE -> R.string.money_negative
-                MoneyError.FORMAT -> R.string.money_format
-                MoneyError.PRECISION -> R.string.money_precision
-                MoneyError.OVERFLOW -> R.string.money_overflow
-            })
+        InputError(s.error?.takeIf { it == R.string.choose_position || it == R.string.missing_position },
+            reveal = s.moneyError == null)
+    }
+    Text(str(R.string.op_fields), style = MaterialTheme.typography.bodyMedium)
+    key(s.session) {
+        QuantityInput(d.amount, R.string.amount, str(R.string.op_byn), enabled, when (s.moneyError) {
+            MoneyError.EMPTY -> R.string.money_empty
+            MoneyError.NEGATIVE -> R.string.money_negative
+            MoneyError.FORMAT -> R.string.money_format
+            MoneyError.PRECISION -> R.string.money_precision
+            MoneyError.OVERFLOW -> R.string.money_overflow
+            null -> null
+        }) { if (ready()) vm.amount(it) }
+    }
+    Text(str(R.string.cost_type), style = MaterialTheme.typography.titleMedium)
+    Text(str(R.string.op_type_hint), style = MaterialTheme.typography.bodyMedium)
+    ExpenseType.entries.forEach { type ->
+        Row(Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget).selectable(
+            d.type == type, enabled, Role.RadioButton, onClick = { if (ready()) vm.type(type) }),
+            verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(d.type == type, onClick = null, modifier = Modifier.padding(Spacing.s2), enabled = enabled)
+            Text(str(if (type == ExpenseType.PRODUCTION) R.string.op_production else R.string.op_selling))
         }
-        TypeOptions(d.type, enabled, vm::type)
-        ExpenseChoice(R.string.category, data.categories.map { it.id to it.name }, d.category,
-            R.string.choose_category, enabled, vm::category)
-        TextButton(vm::addCategory, enabled = enabled) { Text(str(R.string.add_category)) }
-        DateField(R.string.expense_date, d.date, enabled, vm::date)
-        OutlinedTextField(d.comment, vm::comment, Modifier.fillMaxWidth(), enabled = enabled,
-            label = { Text(str(R.string.expense_comment)) }, maxLines = 5)
-        if (d.large) ErrorLabel(R.string.large)
-        s.error?.let { ErrorLabel(it) }
-        if (s.conflict && enabled) {
-            ErrorLabel(R.string.expense_changed)
-            OutlinedButton(vm::requestReload, Modifier.fillMaxWidth()) { Text(str(R.string.reload_expense)) }
+    }
+    InputError(s.error?.takeIf { it == R.string.choose_type }, s.moneyError == null)
+    OperationChoice(R.string.category, data.categories.map { it.id to it.name }, d.category,
+        R.string.choose_category, triggers, enabled, current, vm::category)
+    InputError(s.error?.takeIf { it == R.string.choose_category || it == R.string.missing_category }, s.moneyError == null)
+    FormTrigger(str(R.string.add_category), triggers, enabled, inlineAvailable,
+        openInline = vm::addCategory, inlineOpen = inlineOpen)
+    OperationDate(R.string.expense_date, d.date, triggers, enabled, current, vm::date)
+    InputError(s.error?.takeIf { it == R.string.future_date })
+    CommentField(d.comment, enabled, ready, vm::comment)
+    if (d.large) ErrorLabel(R.string.large)
+    InputError(s.error?.takeUnless { it in listOf(R.string.choose_position, R.string.missing_position,
+        R.string.choose_type, R.string.choose_category, R.string.missing_category, R.string.future_date) })
+    if (s.conflict) {
+        InputError(R.string.expense_changed) {
+    OutlinedButton({ if (ready()) vm.requestReload() }, Modifier.fillMaxWidth(), enabled = enabled) {
+                Text(str(R.string.reload_expense))
+            }
         }
-        Button(vm::save, Modifier.fillMaxWidth(), enabled = enabled && !s.conflict &&
-            s.positions.data != null && season != null) {
-            Text(str(if (s.writing) R.string.season_saving else R.string.season_save))
-        }
-        if (d.mode == ExpenseMode.EDIT) TextButton(vm::requestDelete, enabled = enabled) {
-            Text(str(R.string.delete_expense), color = MaterialTheme.colorScheme.error)
-        }
+    }
+    if (d.mode == ExpenseMode.EDIT) TextButton({ if (ready()) vm.requestDelete() }, enabled = enabled) {
+        Text(str(R.string.delete_expense), color = MaterialTheme.colorScheme.error)
     }
 }

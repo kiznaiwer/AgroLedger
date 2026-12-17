@@ -330,7 +330,7 @@ class ProductionJourneyTest {
     private fun newExpense(amount: String, type: String, note: String, inline: Boolean = false) {
         see("Новый расход")
         type("Сумма, BYN", amount)
-        tap(type)
+        tap(if (type == "Производственный") "На выращивание" else "На продажу")
         if (inline) {
             tap("Добавить категорию")
             type("Название", "Запчасти")
@@ -341,6 +341,7 @@ class ProductionJourneyTest {
             type("Поиск по названию", "Топливо")
             dialog("Топливо")
         }
+        tap("Добавить комментарий")
         type("Комментарий (необязательно)", note)
     }
 
@@ -377,12 +378,12 @@ class ProductionJourneyTest {
         }
         see("Загрузить актуальную запись")
         find(hasText("Сохранить") and hasClickAction()).assertIsNotEnabled()
-        tap("Загрузить актуальную запись")
+        find(hasText("Загрузить актуальную запись") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
         see("Заменить черновик?")
         dialog("Отмена")
         see("Мой черновик")
         see("1,23")
-        tap("Загрузить актуальную запись")
+        find(hasText("Загрузить актуальную запись") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
         dialog("Загрузить актуальную запись")
         see("4,56")
         see("Первая запись")
@@ -495,11 +496,11 @@ class ProductionJourneyTest {
         tap("История")
         see("История")
         history("Ремонт").performClick()
-        tap("Удалить расход")
+        find(hasText("Удалить расход") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
         dialog("Отмена")
         see("Редактирование расхода")
         runBlocking { assertEquals(3, expenses.observeBySeason(selection.selectedSeasonId.first()!!).first().items.size) }
-        tap("Удалить расход")
+        find(hasText("Удалить расход") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
         dialog("Удалить")
         see("История")
         history("Всего расходов: 17,44 BYN")
@@ -621,6 +622,9 @@ class ProductionJourneyTest {
             Espresso.pressBack()
             compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
             see("Новый сбор")
+            compose.activityRule.scenario.recreate()
+            find(hasText("Сохранение…")).assertIsNotEnabled()
+            see("0,001001")
             assertEquals(1, harvestAttempts)
         } finally {
             gate.complete(Unit)
@@ -677,7 +681,7 @@ class ProductionJourneyTest {
         history("Семена")
         history("Выкопали").performClick()
         see("Выкопали")
-        type("Сколько собрали?", "4")
+        type("Сколько собрали?", "0,004")
         tap("Сохранить")
         history("Всего урожая: 4 кг")
         tap("Урожай")
@@ -686,12 +690,12 @@ class ProductionJourneyTest {
         compose.onNodeWithText("Всего расходов: 5,01 BYN").assertDoesNotExist()
         runBlocking { assertTrue(cycles.setHarvestCompletedOn(id, LocalDate.now(clock)) is HarvestResult.Success) }
         history("Выкопали").performClick()
-        tap("Удалить сбор")
+        find(hasText("Удалить сбор") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
         dialog("Удалить")
         see("Подтвердить нулевой урожай?")
         dialog("Отмена")
         assertEquals(4000L, snapshot(id).harvests.items.single().harvest.weightGrams)
-        tap("Удалить сбор")
+        find(hasText("Удалить сбор") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
         dialog("Удалить")
         dialog("Подтвердить")
         see("Всего урожая: 0 кг")

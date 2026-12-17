@@ -271,7 +271,7 @@ class CultureJourneyTest {
         tap("История")
         see("История")
         tap("Копка")
-        type("Сколько собрали?", "2")
+        type("Сколько собрали?", "0,002")
         tap("Сохранить")
         see("История")
         find(hasText("0,002 т") and !hasClickAction())

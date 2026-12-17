@@ -38,6 +38,7 @@ private fun Panel.valid(summary: Overview, journal: JournalState): Boolean {
 
 @Composable
 internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: JournalViewModel) {
+    SideEffect { nav.overview = overview.state }
     val owner = nav.root
     val section = owner.section
     val log = section == Section.Journal
@@ -188,6 +189,11 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                     }
                 }
             }
+            nav.notice?.takeIf { it.source === owner && panel == null && choosing == null && state.editing == null }
+                ?.let { notice ->
+                    SavedMessage(nav, notice, notice.reason(season?.id, state.takeIf { log }),
+                        { available() }, { nav.open(owner, it) })
+                }
             // Keep even the selectable nodes scoped to the current interaction.
             // A remembered reference to a local function can compare equal across owners.
             key(owner) { RootBar(section) { switch(it) } }

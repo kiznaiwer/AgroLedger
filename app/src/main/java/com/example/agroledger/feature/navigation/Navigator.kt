@@ -4,6 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import com.example.agroledger.feature.operation.OperationOutcome
+import com.example.agroledger.feature.productioncycle.Overview
+import kotlinx.coroutines.flow.StateFlow
 import androidx.navigation3.runtime.NavKey
 import com.example.agroledger.feature.expense.JournalMode
 import java.util.UUID
@@ -26,6 +29,22 @@ internal class Navigator(
     var panel by mutableStateOf<Panel?>(null)
         private set
 
+    var notice by mutableStateOf<SaveNotice?>(null)
+        private set
+    var overview: StateFlow<Overview>? = null
+
+    fun dismissNotice(value: SaveNotice) {
+        if (notice === value) notice = null
+    }
+
+    fun complete(owner: EntryOwner, model: ViewModel, outcome: OperationOutcome) {
+        if (!active(owner) || owner.model !== model || stack.size <= 1) return
+        pop(owner, model)
+        if (outcome is OperationOutcome.Saved) {
+            notice = SaveNotice(if (stack.last() === Home) root else stack.last(), outcome)
+        }
+    }
+
     private val owners = mutableMapOf<String, EntryOwner>()
     private var disposed = false
 
@@ -37,11 +56,17 @@ internal class Navigator(
     fun active(owner: RootOwner) = !disposed && stack.last() === Home && root === owner
 
     fun select(owner: RootOwner, section: Section) {
-        if (active(owner) && panel == null && section != owner.section) root = RootOwner(section)
+        if (active(owner) && panel == null && section != owner.section) {
+            notice = null
+            root = RootOwner(section)
+        }
     }
 
     fun show(owner: RootOwner, next: Panel) {
-        if (active(owner) && panel == null) panel = next
+        if (active(owner) && panel == null) {
+            notice = null
+            panel = next
+        }
     }
 
     fun dismiss(owner: RootOwner, current: Panel): Boolean {
@@ -53,6 +78,7 @@ internal class Navigator(
     fun open(owner: RootOwner, route: NavKey, from: Panel? = null) {
         if (!active(owner) || panel !== from) return
         panel = null
+        notice = null
         root = RootOwner(owner.section)
         stack.add(Visit(route))
     }
@@ -71,7 +97,10 @@ internal class Navigator(
         owners[owner.visit.id] === owner
 
     fun open(owner: EntryOwner, route: NavKey) {
-        if (active(owner) && route != owner.visit.route) stack.add(Visit(route))
+        if (active(owner) && route != owner.visit.route) {
+            notice = null
+            stack.add(Visit(route))
+        }
     }
 
     // Only a completed culture form can replace itself. Back must never resurrect its draft.
@@ -88,6 +117,7 @@ internal class Navigator(
     fun pop(owner: EntryOwner, completed: ViewModel? = null) {
         if (!active(owner) || stack.size <= 1) return
         if (completed != null && completed !== owner.model) return
+        notice = null
         stack.removeAt(stack.lastIndex)
         if (stack.last() === Home) root = RootOwner(root.section)
     }

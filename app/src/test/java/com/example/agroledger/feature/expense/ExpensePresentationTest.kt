@@ -1,5 +1,6 @@
 package com.example.agroledger.feature.expense
 
+import com.example.agroledger.feature.operation.OperationOutcome
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -700,5 +701,54 @@ class ExpensePresentationTest {
         assertEquals(3, expenses.writes.size)
         assertEquals(1, expenses.writes.distinct().size)
         assertTrue(vm.state.value.finished)
+    }
+
+    @Test fun explicitCycleChangeZeroAndMaximumPreserveOutcomeWithoutInheritingFields() = runTest(dispatcher) {
+        val other = first.copy(id = randomUUID(), varietyId = randomUUID())
+        rows.value += other
+        for (amount in listOf(0L, Long.MAX_VALUE)) {
+            val handle = SavedStateHandle()
+            val vm = form(ExpenseMode.CYCLE, handle)
+            val draft = vm.state.value.draft!!
+            assertEquals(first.id, draft.cycle)
+            assertEquals(today, draft.date)
+            assertNull(draft.type)
+            assertNull(draft.category)
+            assertEquals("", draft.amount)
+            assertEquals("", draft.comment)
+            vm.cycle(other.id)
+            vm.amount(com.example.agroledger.domain.validation.Byn.format(amount))
+            vm.type(ExpenseType.SELLING)
+            vm.category(category.id)
+            vm.save()
+            runCurrent()
+            val input = expenses.writes.last().first!!
+            assertEquals(amount, input.amountKopecks)
+            assertEquals(other.id, input.cycleId)
+            val restored = form(ExpenseMode.CYCLE, handle)
+            assertEquals(OperationOutcome.Saved(a.id, input), restored.state.value.outcome)
+            restored.save()
+            runCurrent()
+        }
+        assertEquals(2, expenses.writes.size)
+        assertNotEquals(expenses.writes.first().first!!.id, expenses.writes.last().first!!.id)
+    }
+
+    @Test fun savedFactsExplainFiltersWithoutGuessingFromDelayedRows() = runTest(dispatcher) {
+        val saved = OperationOutcome.Saved(item.id, a.id, first.id, today, OperationOutcome.Kind.Expense,
+            category.id, item.type)
+        val message = com.example.agroledger.feature.navigation.SaveNotice(Any(), saved)
+        val journal = JournalState(season = a, mode = JournalMode.EXPENSES)
+        assertNull(message.reason(a.id, journal))
+        assertEquals(R.string.op_other_season, message.reason(b.id))
+        assertEquals(R.string.op_other_cycle, message.reason(a.id, cycle = second.id))
+        assertEquals(R.string.op_mode, message.reason(a.id, journal.copy(mode = JournalMode.HARVEST)))
+        for (filter in listOf(ExpenseFilter(type = ExpenseType.SELLING), ExpenseFilter(category = randomUUID()),
+            ExpenseFilter(cycle = second.id), ExpenseFilter(from = today.plusDays(1)),
+            ExpenseFilter(to = today.minusDays(1)))) {
+            assertEquals(R.string.op_filtered, message.reason(a.id, journal.copy(filter = filter)))
+        }
+        assertNull(message.reason(a.id, journal.copy(mode = JournalMode.ALL,
+            filter = ExpenseFilter(type = ExpenseType.SELLING, from = today, to = today))))
     }
 }

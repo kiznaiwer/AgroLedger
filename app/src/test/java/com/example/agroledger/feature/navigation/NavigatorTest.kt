@@ -1,6 +1,8 @@
 package com.example.agroledger.feature.navigation
 
+import com.example.agroledger.feature.operation.OperationOutcome
 import androidx.lifecycle.ViewModel
+import com.example.agroledger.feature.harvest.HarvestMode
 import androidx.navigation3.runtime.NavKey
 import com.example.agroledger.feature.expense.ExpenseMode
 import java.util.UUID
@@ -82,5 +84,45 @@ class NavigatorTest {
         assertEquals(2, stack.size)
         nav.dispose()
         assertFalse(nav.activeVisit(stack.last() as Visit))
+    }
+
+    @Test fun typedSuccessBelongsToExactSourceOnceEvenWhenIdsAreReused() {
+        val id = UUID.randomUUID()
+        val season = UUID.randomUUID()
+        val saved = OperationOutcome.Saved(id, season, UUID.randomUUID(), java.time.LocalDate.now(),
+            OperationOutcome.Kind.Expense)
+        fun enter(): EntryOwner {
+            val entry = EntryOwner(stack.last() as Visit, object : ViewModel() {}) { nav.pop(it) }
+            nav.attach(entry)
+            return entry
+        }
+        nav.select(nav.root, Section.Journal)
+        nav.open(nav.root, route)
+        val first = enter()
+        nav.complete(first, first.model!!, saved)
+        val result = nav.notice!!
+        assertSame(nav.root, result.source)
+        assertEquals(ExpenseRoute(ExpenseMode.EDIT, id.toString()), result.route)
+        nav.complete(first, first.model, saved)
+        assertSame(result, nav.notice)
+        nav.open(nav.root, result.route)
+        assertNull(nav.notice)
+        val second = enter()
+        nav.complete(second, second.model!!, OperationOutcome.Deleted)
+        assertNull(nav.notice)
+        nav.open(nav.root, Details(saved.cycle.toString()))
+        val card = enter()
+        nav.open(card, HarvestRoute(HarvestMode.CYCLE, saved.cycle.toString()))
+        val harvest = enter()
+        nav.complete(harvest, harvest.model!!, saved.copy(kind = OperationOutcome.Kind.Harvest))
+        nav.dismissNotice(result)
+        val next = nav.notice!!
+        assertSame(card.visit, next.source)
+        assertEquals(HarvestRoute(HarvestMode.EDIT, id.toString()), next.route)
+        nav.open(card, next.route)
+        val edit = enter()
+        nav.complete(edit, edit.model!!, OperationOutcome.Exit)
+        assertNull(nav.notice)
+        assertSame(card.visit, stack.last())
     }
 }

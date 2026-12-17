@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.agroledger.R
+import com.example.agroledger.feature.operation.OperationOutcome
 import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.repository.*
 import com.example.agroledger.domain.validation.*
@@ -88,13 +89,46 @@ data class HarvestFormState(
     val pending: HarvestPending? = null,
     val writing: Boolean = false,
     val finished: Boolean = false,
+    val outcome: OperationOutcome = OperationOutcome.Exit,
+    val session: Any = Any(),
     val discard: Any? = null,
     val reload: Any? = null,
     val conflict: Boolean = false,
+    val massSession: Any = Any(),
+    val preview: Read<CycleHarvestSnapshot>? = null,
     val massError: MassError? = null,
     val dateError: Int? = null,
     val error: Int? = null,
 ) {
+    val previewGrams: java.math.BigInteger?
+        get() {
+            val d = draft ?: return null
+            val data = context.data ?: return null
+            if (conflict || finished || writing || !data.valid(d)) return null
+            val target = d.target ?: return null
+            val input = d.unit.parse(d.mass) as? MassInput.Valid ?: return null
+            val snapshot = preview?.data?.takeIf { it.cycleId == target.cycle } ?: return null
+            val list = snapshot.harvests
+            if (list.items.any { it.seasonId != d.season || it.harvest.cycleId != target.cycle ||
+                    it.cropId != target.crop || it.varietyId != target.variety }) return null
+            val saved = list.items.singleOrNull { it.harvest.id == d.id }?.harvest
+            val old = if (d.mode == HarvestMode.EDIT) {
+                val original = data.existing?.harvest ?: return null
+                if (original.id != d.id || data.version != d.baseVersion) return null
+                if (original.cycleId == target.cycle) {
+                    if (saved != original) return null
+                    original.weightGrams
+                } else {
+                    if (saved != null) return null
+                    0L
+                }
+            } else {
+                if (saved != null) return null
+                0L
+            }
+            return list.totalGrams - old.toBigInteger() + input.grams.toBigInteger()
+        }
+
     val idle get() = !writing && !finished && discard == null && reload == null
     val ready get() = idle && pending == null && !conflict && draft?.let { context.data?.valid(it) } == true
 }
@@ -119,7 +153,7 @@ class HarvestFormViewModel @Inject constructor(
         this.mode = mode
         this.owner = owner
         if (handle.get<String>("completedHarvest") == route) {
-            ui.value = HarvestFormState(finished = true)
+            ui.value = HarvestFormState(finished = true, outcome = handle["HarvestOutcome"] ?: OperationOutcome.Exit)
             return
         }
         if (handle.get<String>("harvestRoute") == route) {
@@ -141,7 +175,7 @@ class HarvestFormViewModel @Inject constructor(
             val row = data.existing ?: return null
             val h = row.harvest
             return HarvestDraft(mode, owner, owner, season, HarvestTarget(h.cycleId, row.cropId, row.varietyId),
-                h.date, MassUnit.KILOGRAM.format(h.weightGrams), comment = h.comment.orEmpty(), baseVersion = data.version)
+                h.date, MassUnit.TONNE.format(h.weightGrams), MassUnit.TONNE, comment = h.comment.orEmpty(), baseVersion = data.version)
         }
         val target = if (mode == HarvestMode.CYCLE) {
             val row = data.positions.find { it.cycle.id == owner } ?: return null
@@ -199,6 +233,40 @@ class HarvestFormViewModel @Inject constructor(
                         pending = s.pending?.takeIf { valid && !conflict },
                         reload = s.reload?.takeIf { data?.existing != null })
                 }
+                watchPreview(force = fresh != null)
+            }
+        }
+    }
+
+    // A snapshot belongs to exactly one selected cycle. Invalidate synchronously,
+    // including A -> B -> A, before the next collector gets a chance to run.
+    private var observing: HarvestTarget? = null
+    private var previewJob: Job? = null
+
+    fun retryPreview() {
+        val s = ui.value
+        if (s.ready && s.preview?.failed == true) watchPreview(force = true)
+    }
+
+    private fun watchPreview(force: Boolean = false) {
+        val s = ui.value
+        val target = s.draft?.takeIf {
+            !s.conflict && !s.finished && s.context.data?.valid(it) == true
+        }?.target
+        if (!force && target == observing) return
+        previewJob?.cancel()
+        observing = target
+        ui.update { it.copy(preview = if (target == null) null else Read()) }
+        if (target == null) return
+        previewJob = viewModelScope.launch {
+            read { harvests.observeCycleSnapshot(target.cycle) }.collect { result ->
+                if (!isActive || observing != target) return@collect
+                val snapshot = result.data
+                ui.update { it.copy(preview = when {
+                    result.loading -> Read()
+                    snapshot?.cycleId != target.cycle -> Read(loading = false, failed = true)
+                    else -> Read(snapshot, loading = false)
+                }) }
             }
         }
     }
@@ -223,8 +291,17 @@ class HarvestFormViewModel @Inject constructor(
         val next = value.copy(changed = true)
         persist(next)
         ui.value = s.copy(draft = next, pending = null, error = null,
+            session = if (d.target != next.target) Any() else s.session,
+            massSession = if (d.unit != next.unit || d.target != next.target) Any() else s.massSession,
+            preview = s.preview.takeIf { d.target == next.target },
             massError = s.massError.takeIf { d.mass == next.mass && d.unit == next.unit },
             dateError = s.dateError.takeIf { d.date == next.date })
+        watchPreview()
+    }
+
+    fun mass(token: Any, unit: MassUnit, value: String) {
+        val s = ui.value
+        if (s.massSession === token && s.draft?.unit == unit && s.idle && s.pending == null) mass(value)
     }
 
     fun mass(value: String) = change { it.copy(mass = value) }
@@ -268,10 +345,12 @@ class HarvestFormViewModel @Inject constructor(
         if (token === ui.value.discard) finish()
     }
 
-    private fun finish() {
+    private fun finish(outcome: OperationOutcome = OperationOutcome.Exit) {
+        previewJob?.cancel()
+        handle["HarvestOutcome"] = outcome
         handle["completedHarvest"] = route
         handle.remove<HarvestDraft>("harvest")
-        ui.update { it.copy(finished = true, discard = null, pending = null) }
+        ui.update { it.copy(finished = true, outcome = outcome, discard = null, pending = null) }
     }
 
     fun save() {
@@ -333,7 +412,10 @@ class HarvestFormViewModel @Inject constructor(
                         else harvests.create(a.input, intent.accepted)
                 }
                 when (result) {
-                    is HarvestResult.Success -> finish()
+                    is HarvestResult.Success -> finish(when (val action = intent.action) {
+                        is HarvestAction.Save -> OperationOutcome.Saved(intent.draft.season, action.input)
+                        is HarvestAction.Delete -> OperationOutcome.Deleted
+                    })
                     is HarvestResult.Invalid -> ui.update {
                         if (result.error == HarvestFieldError.NON_POSITIVE_WEIGHT) it.copy(massError = MassError.ZERO)
                         else it.copy(dateError = harvestError(result))

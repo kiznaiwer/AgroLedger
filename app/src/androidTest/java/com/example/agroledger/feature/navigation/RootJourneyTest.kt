@@ -12,6 +12,7 @@ import android.content.res.Configuration
 import android.view.WindowInsets
 import androidx.activity.BackEventCompat
 import android.view.KeyEvent
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -196,7 +197,7 @@ class RootJourneyTest {
         tap("Позиция: Выберите позицию")
         dialog("Картофель · Без сорта")
         type("Сумма, BYN", "2,05")
-        tap("Производственный")
+        tap("На выращивание")
         tap("Категория: Выберите категорию")
         type("Поиск по названию", "Топливо")
         dialog("Топливо")
@@ -514,5 +515,316 @@ class RootJourneyTest {
         compose.onAllNodes(tab).assertCountEquals(0)
         Espresso.pressBack()
         selected("Обзор")
+    }
+
+    private fun button(label: String) = hasText(label) and hasClickAction() and !hasSetTextAction()
+    private fun setter(label: String) = requireNotNull(find(hasText(label) and hasSetTextAction())
+        .fetchSemanticsNode().config[SemanticsActions.SetText].action)
+
+    private fun harvestFromCard(): UUID {
+        val season = seed()
+        selection.value = season
+        see("Позиции: 1")
+        tap("Культуры")
+        tap("Без сорта")
+        tap("Добавить урожай")
+        see("Сколько собрали?")
+        compose.onNodeWithText("Позиция: Выберите позицию").assertDoesNotExist()
+        return season
+    }
+
+    private fun savedHarvest(season: UUID) = runBlocking {
+        harvests.observeBySeason(season).first().items.single().harvest
+    }
+
+    @Test fun queuedKilogramsCannotBecomeTonnesAndCardActionReturnsToSameCrop() {
+        val season = harvestFromCard()
+        type("Сколько собрали?", "10")
+        see("Эквивалент: 0,01 т")
+        val set = setter("Сколько собрали?")
+        val tonnes = capture(button("т"))
+        compose.runOnIdle {
+            tonnes()
+            set(AnnotatedString("1"))
+            set(AnnotatedString("10"))
+        }
+        see("Эквивалент: 10 кг")
+        see("Всего собрано после записи")
+        see("0,01 т")
+        tap("Сохранить")
+        see("Запись сохранена")
+        val original = savedHarvest(season)
+        assertEquals(10000L, original.weightGrams)
+        val open = capture(button("Открыть запись"))
+        compose.runOnIdle { open(); open() }
+        see("Редактирование сбора")
+        find(button("т") and isSelected())
+        see("0,01")
+        tap("Назад")
+        see("Управление выращиванием")
+        compose.runOnIdle { open() }
+        see("Добавить урожай")
+        compose.onNodeWithText("Запись сохранена").assertDoesNotExist()
+        assertEquals(original, savedHarvest(season))
+    }
+
+    @Test fun kilogramRoundTripBeforeFrameAndRecreationRejectOldSetters() {
+        val season = harvestFromCard()
+        type("Сколько собрали?", "0,001")
+        val old = setter("Сколько собрали?")
+        val tonnes = capture(button("т"))
+        val kilos = capture(button("кг"))
+        compose.runOnIdle { tonnes(); kilos(); old(AnnotatedString("99")) }
+        see("Эквивалент: 0,000001 т")
+        val current = setter("Сколько собрали?")
+        tap("Добавить комментарий")
+        type("Комментарий (необязательно)", "Первая грядка")
+        tap("Свернуть комментарий")
+        compose.activityRule.scenario.recreate()
+        tap("Показать комментарий")
+        see("Первая грядка")
+        compose.runOnIdle { current(AnnotatedString("88")); old(AnnotatedString("77")) }
+        tap("Сохранить")
+        see("Запись сохранена")
+        assertEquals(1L, savedHarvest(season).weightGrams)
+        assertEquals("Первая грядка", savedHarvest(season).comment)
+    }
+
+    @Test fun invalidSwitchKeepsInputAndBackReadsNewestDraftBeforeFrame() {
+        val season = harvestFromCard()
+        val set = setter("Сколько собрали?")
+        val tonnes = capture(button("т"))
+        val back = capture(button("Назад"))
+        compose.runOnIdle {
+            for (value in listOf("1", "12", "12,")) set(AnnotatedString(value))
+            tonnes()
+        }
+        find(button("кг") and isSelected())
+        see("Введите число, например 2,5")
+        compose.runOnIdle { set(AnnotatedString("12,345")); back() }
+        dialog("Продолжить ввод")
+        see("Эквивалент: 0,012345 т")
+        tap("Сохранить")
+        see("Запись сохранена")
+        assertEquals(12345L, savedHarvest(season).weightGrams)
+    }
+
+    @Test fun sameFrameDirtyBackAndReopenedChoiceCalendarAndDiscardIgnoreOldActions() {
+        val season = seed()
+        selection.value = season
+        find(action and isEnabled()).performClick()
+        tap("Расход")
+        val set = setter("Сумма, BYN")
+        val back = capture(button("Назад"))
+        compose.runOnIdle { set(AnnotatedString("0")); back() }
+        val leave = capture(button("Выйти"))
+        val stay = capture(button("Продолжить ввод"))
+        dialog("Продолжить ввод")
+        tap("Назад")
+        see("Выйти без сохранения изменений?")
+        compose.runOnIdle { leave(); stay() }
+        dialog("Продолжить ввод")
+        tap("Позиция: Выберите позицию")
+        val select = capture(button("Картофель · Без сорта"))
+        val cancel = capture(button("Отмена"))
+        dialog("Отмена")
+        find(button("Позиция: Выберите позицию") and isFocused()).performClick()
+        find(button("Отмена") and isFocused())
+        compose.runOnIdle { select(); cancel(); set(AnnotatedString("99")) }
+        type("Поиск по названию", "Нет совпадения")
+        see("Ничего не найдено")
+        dialog("Отмена")
+        tap("Позиция: Выберите позицию")
+        dialog("Картофель · Без сорта")
+        find(button("Позиция: Картофель · Без сорта") and isFocused())
+        val date = hasText("Дата расхода:", substring = true) and hasClickAction()
+        find(date).performClick()
+        val chooseDate = capture(button("Выбрать"))
+        val cancelDate = capture(button("Отмена"))
+        dialog("Отмена")
+        find(date and isFocused()).performClick()
+        find(button("Отмена") and isFocused())
+        compose.runOnIdle { chooseDate(); cancelDate() }
+        dialog("Отмена")
+        see("0")
+        tap("Добавить категорию")
+        type("Название", "Топливо")
+        dialog("Сохранить")
+        see("Такое название уже есть в справочнике")
+        type("Название", "Мульча")
+        dialog("Сохранить")
+        find(button("Добавить категорию") and isFocused())
+        see("Категория: Мульча")
+        tap("Назад")
+        dialog("Выйти")
+        selected("Обзор")
+        compose.onNodeWithText("Запись сохранена").assertDoesNotExist()
+        runBlocking {
+            assertTrue(expenses.observeBySeason(season).first().items.isEmpty())
+            assertEquals(1, categories.observeCategories().first().count { it.name == "Мульча" })
+        }
+    }
+
+    @Test fun filteredZeroExpenseThenTransferRetainsJournalAndOldActionCannotOpenAgain() {
+        val first = seed(costs = 1)
+        val other = seed("Другой")
+        selection.value = first
+        see("Позиции: 1")
+        tap("Журнал")
+        tap("Расходы")
+        tap("Фильтры")
+        dialog("Производственный")
+        dialog("Применить")
+        see("Всего расходов: 1,00 BYN")
+        val before = offset()
+        tap("+ Операция")
+        tap("Расход")
+        tap("Позиция: Выберите позицию")
+        dialog("Картофель · Без сорта")
+        type("Сумма, BYN", "0")
+        tap("На продажу")
+        tap("Категория: Выберите категорию")
+        type("Поиск по названию", "Топливо")
+        dialog("Топливо")
+        tap("Сохранить")
+        see("Запись не подходит под выбранные фильтры журнала.")
+        assertEquals(before, offset(), 0.001f)
+        val saved = runBlocking { expenses.observeBySeason(first).first().items.single { it.expense.amountKopecks == 0L } }
+        val old = capture(button("Открыть запись"))
+        compose.runOnIdle { old() }
+        see("0,00")
+        tap("Целевой сезон: Поле · Активный")
+        dialog("Другой · Активный")
+        tap("Позиция: Выберите позицию")
+        dialog("Картофель · Без сорта")
+        tap("Сохранить")
+        see("Запись относится к другому сезону.")
+        compose.runOnIdle { old() }
+        selected("Журнал")
+        find(hasText("Расходы") and isSelected())
+        see("Всего расходов: 1,00 BYN")
+        assertEquals(first, selection.value)
+        runBlocking {
+            assertEquals(2, expenses.observeBySeason(first).first().items.size)
+            assertEquals(saved.expense.id, expenses.observeBySeason(other).first().items.single().expense.id)
+            assertTrue(expenses.delete(saved.expense.id) is ExpenseResult.Success)
+        }
+        tap("Открыть запись")
+        see("Запись не найдена")
+        tap("Назад")
+        selected("Журнал")
+        see("Всего расходов: 1,00 BYN")
+        assertEquals(first, selection.value)
+    }
+
+    @Test fun historyOpensCorrectKindForEqualIdsAndReopenedDeleteRequiresNewConsent() {
+        val season = seed(costs = 1)
+        val cost = runBlocking { expenses.observeBySeason(season).first().items.first().expense }
+        runBlocking {
+            assertTrue(harvests.create(HarvestInput(cost.id, cost.cycleId, 1200, cost.date, "Копка")) is HarvestResult.Success)
+        }
+        selection.value = season
+        see("Позиции: 1")
+        tap("Культуры")
+        tap("Без сорта")
+        tap("История")
+        tap("Копка")
+        type("Сколько собрали?", "0,002")
+        tap("Сохранить")
+        tap("Открыть запись")
+        see("Редактирование сбора")
+        see("0,002")
+        tap("Назад")
+        see("История")
+        find(list).performScrollToNode(hasText(cost.comment!!))
+        tap(cost.comment!!)
+        type("Сумма, BYN", "2")
+        tap("Сохранить")
+        tap("Открыть запись")
+        see("Редактирование расхода")
+        find(button("Удалить расход")).performScrollTo().assertIsDisplayed().performClick()
+        val delete = capture(button("Удалить") and hasAnyAncestor(isDialog()))
+        val cancel = capture(button("Отмена"))
+        dialog("Отмена")
+        find(button("Удалить расход")).performScrollTo().assertIsDisplayed().performClick()
+        see("Удалить расход без возможности восстановления?")
+        compose.runOnIdle { delete(); cancel() }
+        dialog("Удалить")
+        see("История")
+        compose.onNodeWithText("Открыть запись").assertDoesNotExist()
+        assertNull(runBlocking { expenses.observeById(cost.id).first() })
+        assertEquals(2000L, savedHarvest(season).weightGrams)
+    }
+
+    @Test fun modalKeyboardTraversalAndLandscapeImeRespectBackAndSave() {
+        val season = seed()
+        selection.value = season
+        find(action and isEnabled()).performClick()
+        tap("Урожай")
+        tap("Позиция: Выберите позицию")
+        find(button("Отмена") and isFocused())
+        val keys = InstrumentationRegistry.getInstrumentation()
+        keys.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        find(isFocused() and hasAnyAncestor(isDialog()))
+        keys.sendKeySync(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+        keys.sendKeySync(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+        find(isFocused() and hasAnyAncestor(isDialog()))
+        dialog("Картофель · Без сорта")
+        find(button("Позиция: Картофель · Без сорта") and isFocused())
+        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        compose.waitUntil(15000) {
+            compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        }
+        try {
+            find(hasText("Сколько собрали?") and hasSetTextAction()).performScrollTo().performClick()
+                .performTextReplacement("1,234")
+            fun ime() = compose.runOnUiThread {
+                compose.activity.window.decorView.rootWindowInsets.isVisible(WindowInsets.Type.ime())
+            }
+            compose.waitUntil(10000) { ime() }
+            val save = find(button("Сохранить"))
+            if (compose.onAllNodes(button("Сохранить") and hasAnyAncestor(hasScrollAction()))
+                    .fetchSemanticsNodes().isNotEmpty()) save.performScrollTo()
+            save.assertIsDisplayed().assertIsEnabled()
+            Espresso.pressBack()
+            compose.waitUntil(10000) { !ime() }
+            see("Эквивалент: 0,001234 т")
+            tap("Сохранить")
+            see("Запись сохранена")
+            assertEquals(1234L, savedHarvest(season).weightGrams)
+        } finally {
+            compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        }
+    }
+
+    @Test fun reloadRejectsOldAgreementAndOldTextAfterRefresh() {
+        val season = seed(costs = 1)
+        val expense = runBlocking { expenses.observeBySeason(season).first().items.first().expense }
+        selection.value = season
+        see("Позиции: 1")
+        tap("Журнал")
+        find(list).performScrollToNode(hasText(expense.comment!!))
+        tap(expense.comment!!)
+        type("Сумма, BYN", "5")
+        val stale = setter("Сумма, BYN")
+        runBlocking {
+            assertTrue(expenses.update(ExpenseInput(expense.id, expense.cycleId, expense.categoryId,
+                expense.type, 777, expense.date, expense.comment)) is ExpenseResult.Success)
+        }
+        val reload = "Загрузить актуальную запись"
+        find(button(reload)).performScrollTo().assertIsDisplayed().performClick()
+        val accept = capture(button(reload) and hasAnyAncestor(isDialog()))
+        val cancel = capture(button("Отмена"))
+        dialog("Отмена")
+        find(button(reload)).performScrollTo().assertIsDisplayed().performClick()
+        see("Заменить черновик?")
+        compose.runOnIdle { accept(); cancel() }
+        see("5")
+        dialog(reload)
+        see("7,77")
+        compose.runOnIdle { stale(AnnotatedString("9")) }
+        tap("Сохранить")
+        see("Запись сохранена")
+        assertEquals(777L, runBlocking { expenses.observeById(expense.id).first()!!.amountKopecks })
     }
 }

@@ -1,5 +1,6 @@
 package com.example.agroledger.feature.harvest
 
+import com.example.agroledger.feature.operation.OperationOutcome
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -423,5 +424,108 @@ class HarvestFormTest {
         assertEquals(R.string.harvest_future, vm.state.value.dateError)
         assertNull(vm.state.value.massError)
         assertEquals("1", vm.state.value.draft!!.mass)
+    }
+
+    @Test fun snapshotSubtractsOnlyConfirmedEditAndNeverCarriesTotalsAcrossCycles() = runTest(dispatcher) {
+        val target = first.copy(id = randomUUID(), cropId = randomUUID())
+        rows.value += target
+        val large = row.copy(harvest = item.copy(id = randomUUID(), weightGrams = Long.MAX_VALUE))
+        val source = CycleHarvestSnapshot(first.id, null, HarvestList(listOf(row, large)))
+        val other = large.copy(cropId = target.cropId, harvest = large.harvest.copy(cycleId = target.id))
+        harvests.snapshot.value = source
+        val vm = form(HarvestMode.EDIT, item.id)
+        assertEquals(MassUnit.TONNE, vm.state.value.draft!!.unit)
+        assertEquals("0,000123", vm.state.value.draft!!.mass)
+        vm.mass("0,000001")
+        val expected = Long.MAX_VALUE.toBigInteger() + 1.toBigInteger()
+        assertEquals(expected, vm.state.value.previewGrams)
+        harvests.snapshot.value = source.copy(harvests = HarvestList(listOf(large)))
+        runCurrent()
+        assertNull(vm.state.value.previewGrams)
+        harvests.snapshot.value = source.copy(harvests = HarvestList(listOf(row.copy(harvest = item.copy(comment = "x")))))
+        runCurrent()
+        assertNull(vm.state.value.previewGrams)
+        vm.cycle(target.id)
+        assertNull(vm.state.value.previewGrams)
+        runCurrent()
+        assertNull(vm.state.value.previewGrams)
+        harvests.snapshot.value = CycleHarvestSnapshot(target.id, null, HarvestList(listOf(other)))
+        runCurrent()
+        assertEquals(expected, vm.state.value.previewGrams)
+        harvests.existing.value = null
+        runCurrent()
+        assertNull(vm.state.value.previewGrams)
+        assertFalse(vm.state.value.ready)
+    }
+
+    @Test fun independentPreviewFailureRetryAndHugeCreateKeepExactWriteAndOutcome() = runTest(dispatcher) {
+        var attempts = 0
+        val repo = object : HarvestRepository by harvests {
+            override fun observeCycleSnapshot(cycleId: UUID) = flow {
+                assertEquals(first.id, cycleId)
+                if (++attempts == 1) throw IOException()
+                emit(CycleHarvestSnapshot(first.id, null, HarvestList(listOf(row))))
+            }
+        }
+        val handle = SavedStateHandle()
+        val vm = form(handle = handle, repo = repo)
+        val id = vm.state.value.draft!!.id
+        vm.mass(MassUnit.KILOGRAM.format(Long.MAX_VALUE))
+        assertTrue(vm.state.value.ready)
+        assertTrue(vm.state.value.preview!!.failed)
+        assertNull(vm.state.value.previewGrams)
+        vm.retryPreview()
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(Long.MAX_VALUE.toBigInteger() + 123.toBigInteger(), vm.state.value.previewGrams)
+        vm.mass("1,0001")
+        assertNull(vm.state.value.previewGrams)
+        vm.mass("0,001")
+        assertEquals(124.toBigInteger(), vm.state.value.previewGrams)
+        var writes = 0
+        harvests.save = { input, _ ->
+            writes++
+            assertEquals(1L, input.weightGrams)
+            assertEquals(id, input.id)
+            HarvestResult.Success(item.copy(id = input.id, weightGrams = input.weightGrams))
+        }
+        vm.save()
+        vm.save()
+        runCurrent()
+        val restored = form(handle = restore(handle))
+        restored.save()
+        runCurrent()
+        assertEquals(1, writes)
+        assertTrue(restored.state.value.finished)
+        assertEquals(OperationOutcome.Saved(id, a.id, first.id, today, OperationOutcome.Kind.Harvest),
+            restored.state.value.outcome)
+        handle.remove<OperationOutcome>("HarvestOutcome")
+        assertEquals(OperationOutcome.Exit, form(handle = restore(handle)).state.value.outcome)
+    }
+
+    @Test fun massSessionChangesOnSuccessfulSwitchAndReloadOnly() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val vm = form(HarvestMode.EDIT, item.id, handle)
+        val setter = vm.state.value.massSession
+        vm.mass(setter, MassUnit.TONNE, "2,")
+        vm.unit(MassUnit.KILOGRAM)
+        assertSame(setter, vm.state.value.massSession)
+        vm.mass(setter, MassUnit.TONNE, "2,001")
+        vm.unit(MassUnit.KILOGRAM)
+        val restored = form(HarvestMode.EDIT, item.id, restore(handle))
+        assertEquals(MassUnit.KILOGRAM, restored.state.value.draft!!.unit)
+        assertEquals("2001", restored.state.value.draft!!.mass)
+        vm.unit(MassUnit.TONNE)
+        vm.mass(setter, MassUnit.TONNE, "99")
+        assertEquals("2,001", vm.state.value.draft!!.mass)
+        val before = vm.state.value.massSession
+        harvests.existing.value = row.copy(harvest = item.copy(weightGrams = 1))
+        runCurrent()
+        vm.requestReload()
+        vm.confirmReload(vm.state.value.reload!!)
+        runCurrent()
+        vm.mass(before, MassUnit.TONNE, "77")
+        assertEquals("0,000001", vm.state.value.draft!!.mass)
+        assertEquals(MassUnit.TONNE, vm.state.value.draft!!.unit)
     }
 }
