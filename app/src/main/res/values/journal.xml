@@ -4,8 +4,25 @@
     <string name="journal_expense">Расход</string>
     <string name="journal_add">Добавить</string>
     <string name="journal_choose">Что добавить?</string>
-    <string name="journal_harvest_total">Всего урожая: %1$s кг</string>
-    <string name="journal_dated_mass">%1$s · %2$s кг</string>
+    <string name="journal_search">Поиск операций</string>
+    <string name="journal_large">Поиск длиннее 32 768 символов действует сейчас, но не сохранится при восстановлении приложения.</string>
+    <string name="journal_filter_type">Тип</string>
+    <string name="journal_remove">Снять фильтр %1$s</string>
+    <string name="journal_chip">%1$s ×</string>
+    <string name="journal_from">С %1$s</string>
+    <string name="journal_to">По %1$s</string>
+    <string name="journal_collapse">Свернуть итоги</string>
+    <string name="journal_expand">Раскрыть итоги</string>
+    <string name="journal_count">Итоги выборки · %1$d зап.</string>
+    <string name="journal_cost_sum">Всего расходов: %1$s</string>
+    <string name="journal_production_sum">Производственные: %1$s</string>
+    <string name="journal_selling_sum">Реализационные: %1$s</string>
+    <string name="journal_mass_sum">Всего урожая: %1$s</string>
+    <string name="journal_edit_harvest">Редактировать сбор</string>
+    <string name="journal_pair">%1$s · %2$s</string>
+    <string name="journal_outside_search">Запись не подходит под текущий поиск.</string>
     <string name="journal_empty">Операций пока нет</string>
     <string name="journal_selected">✓</string>
+    <string name="journal_breakdown">Записей расходов — %1$d · сборов — %2$d</string>
+    <string name="journal_span">Даты сборов с %1$s по %2$s</string>
 </resources>

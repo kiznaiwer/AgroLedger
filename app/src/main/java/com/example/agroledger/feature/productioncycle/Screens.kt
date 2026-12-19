@@ -16,7 +16,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.validation.*
 import com.example.agroledger.feature.expense.DateField
-import com.example.agroledger.feature.expense.expenseHistory
 import com.example.agroledger.feature.harvest.HarvestPrompt
 import com.example.agroledger.feature.season.displayText
 import com.example.agroledger.R
@@ -124,8 +123,8 @@ internal enum class CultureSection(val title: Int) {
 internal fun DetailsScreen(
     vm: DetailsViewModel, id: UUID, page: CultureSection, active: () -> Boolean,
     back: () -> Unit, open: (CultureSection) -> Unit, edit: () -> Unit,
-    createExpense: () -> Unit, editExpense: (UUID) -> Unit,
-    createHarvest: () -> Unit, editHarvest: (UUID) -> Unit,
+    createExpense: () -> Unit,
+    createHarvest: () -> Unit,
 ) {
     LaunchedEffect(id) { vm.load(id) }
     val observed by vm.state.collectAsStateWithLifecycle()
@@ -191,46 +190,6 @@ internal fun DetailsScreen(
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-                if (row != null && page == CultureSection.History) {
-                    s.snapshot.data?.harvests?.let { list ->
-                        item {
-                            Column {
-                                Text(str(R.string.details_history), style = MaterialTheme.typography.titleMedium)
-                                if (list.items.isEmpty()) Text(str(R.string.details_no_harvest))
-                            }
-                        }
-                        items(list.items, key = { "harvest-" + it.harvest.id }) { entry ->
-                            Card({
-                                if (ready() && entry.harvest.cycleId == id &&
-                                    vm.state.value.snapshot.data?.harvests?.items?.contains(entry) == true) {
-                                    editHarvest(entry.harvest.id)
-                                }
-                            }, Modifier.fillMaxWidth(), enabled = enabled) {
-                                Column(Modifier.padding(Spacing.s4)) {
-                                    Metric(entry.harvest.date.displayText(), formatMass(entry.harvest.weightGrams))
-                                    entry.harvest.comment?.let { Text(it) }
-                                }
-                            }
-                        }
-                    }
-                    item {
-                        Column {
-                            when {
-                                s.expenses.loading -> CircularProgressIndicator()
-                                s.expenses.failed -> Retry(retry, R.string.culture_cost_error)
-                                else -> HorizontalDivider()
-                            }
-                        }
-                    }
-                    s.expenses.data?.let { list ->
-                        expenseHistory(list, R.string.no_expenses) { key ->
-                            val old = list.items.find { it.expense.id == key && it.expense.cycleId == id }
-                            if (ready() && old != null && vm.state.value.expenses.data?.items?.contains(old) == true) {
-                                editExpense(key)
                             }
                         }
                     }

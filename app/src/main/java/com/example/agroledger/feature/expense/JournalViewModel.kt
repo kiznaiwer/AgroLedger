@@ -10,6 +10,8 @@ import com.example.agroledger.feature.productioncycle.Read
 import com.example.agroledger.feature.productioncycle.read
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.Serializable
+import com.example.agroledger.domain.validation.CatalogName
+import com.example.agroledger.feature.operation.OperationOutcome
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -47,19 +49,17 @@ data class ExpenseFilter(
     private fun matches(id: UUID, date: LocalDate) = (cycle == null || cycle == id) &&
         (from == null || date >= from) && (to == null || date <= to)
 
-    fun applyTo(list: ExpenseList) = if (!active) list else ExpenseList(list.items.filter { row ->
-        val item = row.expense
-        matches(item.cycleId, item.date) && (category == null || category == item.categoryId) &&
-            (type == null || type == item.type)
-    })
+    internal fun accepts(item: Expense) = matches(item.cycleId, item.date) &&
+        (category == null || category == item.categoryId) && (type == null || type == item.type)
+    internal fun accepts(item: Harvest) = matches(item.cycleId, item.date)
 
-    fun applyTo(list: HarvestList) = if (!active) list else HarvestList(list.items.filter { row ->
-        matches(row.harvest.cycleId, row.harvest.date)
-    })
+    fun applyTo(list: ExpenseList) = if (!active) list else ExpenseList(list.items.filter { accepts(it.expense) })
+    fun applyTo(list: HarvestList) = if (!active) list else HarvestList(list.items.filter { accepts(it.harvest) })
 }
 
 data class JournalState(
     val season: Season? = null,
+    val fixed: ProductionCycleDetails? = null,
     val message: Int? = null,
     val mode: JournalMode = JournalMode.ALL,
     val positions: List<ProductionCycleDetails> = emptyList(),
@@ -71,43 +71,94 @@ data class JournalState(
     val filter: ExpenseFilter = ExpenseFilter(),
     val editing: ExpenseFilter? = null,
     val invalidPeriod: Boolean = false,
+    val query: String = "",
+    val expanded: Boolean = false,
+    val scrollVersion: Long = 0,
+    // Input survives successive keystrokes. Rows and chips also depend on the applied selection.
+    val inputOwner: Any = Any(),
+    val selectionOwner: Any = Any(),
+    val editor: Any? = null,
 ) {
+    val seasonId get() = season?.id ?: fixed?.cycle?.seasonId
     val applied get() = filter.forMode(mode)
     val failed get() = expenses.failed || harvests.failed
     val loading get() = expenses.loading || harvests.loading
+    val ready get() = seasonId != null && !failed && !loading
+    val oversized get() = query.length > 32768
 }
 
-// A failed stream blocks only the modes that use it. ALL never publishes a partial sum.
-private data class JournalSource(
+internal data class JournalLabels(
+    val expense: String, val harvest: String, val production: String, val selling: String,
+) {
+    fun matches(row: JournalRow, key: String): Boolean {
+        fun any(vararg fields: String?) = fields.any {
+            it != null && CatalogName.parse(it)?.key?.contains(key) == true
+        }
+        return when (row) {
+            is JournalRow.Cost -> with(row.row) {
+                any(cropName, varietyName, categoryName, this@JournalLabels.expense,
+                    when (expense.type) {
+                        ExpenseType.PRODUCTION -> production
+                        ExpenseType.SELLING -> selling
+                    }, expense.comment)
+            }
+            is JournalRow.Collection -> with(row.row) {
+                any(cropName, varietyName, this@JournalLabels.harvest, harvest.comment)
+            }
+        }
+    }
+}
+
+// One render produces both rows and exact aggregates. Separate Room flows are not a transaction.
+internal data class JournalSource(
     val season: Season? = null,
+    val fixed: ProductionCycleDetails? = null,
     val message: Int? = null,
     val positions: Read<List<ProductionCycleDetails>> = Read(),
     val categories: Read<List<ExpenseCategory>> = Read(),
     val expenses: Read<ExpenseList> = Read(),
     val harvests: Read<HarvestList> = Read(),
 ) {
-    fun render(s: JournalState): JournalState {
+    val id get() = season?.id ?: fixed?.cycle?.seasonId
+
+    fun render(s: JournalState, labels: JournalLabels?): JournalState {
         val showExpenses = s.mode != JournalMode.HARVEST
         val showHarvests = s.mode != JournalMode.EXPENSES
         val required = listOfNotNull(positions, categories.takeIf { s.mode == JournalMode.EXPENSES },
             expenses.takeIf { showExpenses }, harvests.takeIf { showHarvests })
         val failed = required.any { it.failed }
-        val loading = message == null && !failed && required.any { it.loading }
-        val ready = season != null && !loading && !failed
+        val key = CatalogName.parse(s.query)?.key
+        val loading = message == null && !failed && (required.any { it.loading } || (key != null && labels == null))
+        val ready = id != null && !loading && !failed
         val costs = expenses.data?.takeIf { ready && showExpenses }
         val collections = harvests.data?.takeIf { ready && showHarvests }
         val filter = s.applied
-        val visibleCosts = costs?.let(filter::applyTo)
-        val visibleCollections = collections?.let(filter::applyTo)
+        fun belongs(seasonId: UUID, cycle: UUID) = seasonId == id && (fixed == null || fixed.cycle.id == cycle)
+        fun matches(row: JournalRow) = key == null || requireNotNull(labels).matches(row, key)
+        var empty = ready
+        val visibleCosts = costs?.let { list ->
+            ExpenseList(list.items.filter {
+                if (!belongs(it.seasonId, it.expense.cycleId)) return@filter false
+                empty = false
+                filter.accepts(it.expense) && matches(JournalRow.Cost(it))
+            })
+        }
+        val visibleCollections = collections?.let { list ->
+            HarvestList(list.items.filter {
+                if (!belongs(it.seasonId, it.harvest.cycleId)) return@filter false
+                empty = false
+                filter.accepts(it.harvest) && matches(JournalRow.Collection(it))
+            })
+        }
         val rows = buildList<JournalRow> {
             visibleCosts?.items?.mapTo(this) { JournalRow.Cost(it) }
             visibleCollections?.items?.mapTo(this) { JournalRow.Collection(it) }
-            if (s.mode == JournalMode.ALL) sortWith(chronology)
+            sortWith(chronology)
         }
-        return s.copy(season = season, message = message,
+        return s.copy(season = season, fixed = fixed, message = message,
             positions = positions.data.orEmpty(), categories = categories.data.orEmpty(),
             expenses = Read(visibleCosts, loading, failed), harvests = Read(visibleCollections, loading, failed),
-            rows = rows, empty = ready && costs?.items.isNullOrEmpty() && collections?.items.isNullOrEmpty(),
+            rows = rows, empty = empty, editor = s.editor.takeIf { ready },
             editing = s.editing.takeIf { ready }, invalidPeriod = ready && s.invalidPeriod)
     }
 }
@@ -120,71 +171,169 @@ class JournalViewModel @Inject constructor(
     private val categories: ExpenseCategoryRepository,
     private val expenses: ExpenseRepository,
     private val harvests: HarvestRepository,
-    private val handle: SavedStateHandle,
-) : ViewModel() {
-    private val ui = MutableStateFlow(JournalState(filter = handle["filter"] ?: ExpenseFilter(),
-        mode = handle["journalMode"] ?: JournalMode.ALL))
-    val state = ui.asStateFlow()
-    private var source = JournalSource()
-    private var job: Job? = null
-
+    handle: SavedStateHandle,
+) : JournalModel(handle, expenses, harvests) {
     init { retry() }
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    internal override fun sources() =
+        read { combine(seasons.observeSeasons(), selection.selectedSeasonId, ::Pair) }
+            .flatMapLatest { result ->
+                val (list, id) = result.data ?: return@flatMapLatest flowOf(JournalSource(
+                    positions = Read(loading = result.loading, failed = result.failed)))
+                val season = list.find { it.id == id }
+                if (season == null) return@flatMapLatest flowOf(JournalSource(message = when {
+                    list.isEmpty() -> R.string.season_empty
+                    id == null -> R.string.season_no_selection
+                    else -> R.string.stale
+                }))
+                combine(read { cycles.observeDetails(season.id) }, read { categories.observeCategories() },
+                    read { expenses.observeBySeason(season.id) }, read { harvests.observeBySeason(season.id) }
+                ) { positions, names, costs, collections ->
+                    JournalSource(season = season, positions = positions.copy(
+                        data = positions.data?.filter { it.cycle.seasonId == season.id }),
+                        categories = names, expenses = costs, harvests = collections)
+                }
+            }
+}
+
+@HiltViewModel
+internal class HistoryViewModel @Inject constructor(
+    private val cycles: ProductionCycleRepository,
+    private val categories: ExpenseCategoryRepository,
+    private val expenses: ExpenseRepository,
+    private val harvests: HarvestRepository,
+    handle: SavedStateHandle,
+) : JournalModel(handle, expenses, harvests) {
+    private var cycle: UUID? = null
+
+    fun load(id: UUID) {
+        if (cycle == id) return
+        check(cycle == null) // One immutable route per Visit.
+        cycle = id
+        retry()
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun sources(): Flow<JournalSource> {
+        val id = requireNotNull(cycle)
+        return read { cycles.observeDetailsById(id) }.flatMapLatest { position ->
+            val row = position.data?.takeIf { it.cycle.id == id }
+            if (row == null) return@flatMapLatest flowOf(JournalSource(
+                message = R.string.missing.takeUnless { position.failed || position.loading },
+                positions = Read(loading = position.loading, failed = position.failed)))
+            combine(read { categories.observeCategories() }, read { expenses.observeByCycle(id) },
+                read { harvests.observeByCycle(id) }) { names, costs, collections ->
+                JournalSource(fixed = row, positions = Read(listOf(row), loading = false),
+                    categories = names, expenses = costs, harvests = collections)
+            }
+        }
+    }
+}
+
+abstract class JournalModel internal constructor(
+    private val handle: SavedStateHandle,
+    private val costs: ExpenseRepository,
+    private val collections: HarvestRepository,
+) : ViewModel() {
+    private val ui = MutableStateFlow(JournalState(filter = handle["filter"] ?: ExpenseFilter(),
+        mode = handle["journalMode"] ?: JournalMode.ALL, query = handle["query"] ?: "",
+        expanded = handle["expanded"] ?: false, scrollVersion = handle["scrollVersion"] ?: 0L))
+    val state = ui.asStateFlow()
+    private var source = JournalSource()
+    private var labels: JournalLabels? = null
+    private var job: Job? = null
+    internal abstract fun sources(): Flow<JournalSource>
+
+    internal fun savedRow(saved: OperationOutcome.Saved): Flow<JournalRow?> = flow {
+        when (saved.kind) {
+            OperationOutcome.Kind.Expense -> costs.observeDetailsById(saved.id).collect {
+                emit(it?.let(JournalRow::Cost))
+            }
+            OperationOutcome.Kind.Harvest -> collections.observeDetailsById(saved.id).collect {
+                emit(it?.let(JournalRow::Collection))
+            }
+        }
+    }.catch { emit(null) }
+
     fun retry() {
         job?.cancel()
+        source = JournalSource()
+        publish(ui.value.copy(inputOwner = Any(), editor = null, editing = null, invalidPeriod = false))
         job = viewModelScope.launch {
-            read { combine(seasons.observeSeasons(), selection.selectedSeasonId, ::Pair) }
-                .flatMapLatest { result ->
-                    val (list, id) = result.data ?: return@flatMapLatest flowOf(JournalSource(
-                        positions = Read(loading = result.loading, failed = result.failed)))
-                    val season = list.find { it.id == id }
-                    if (season == null) return@flatMapLatest flowOf(JournalSource(message = when {
-                        list.isEmpty() -> R.string.season_empty
-                        id == null -> R.string.season_no_selection
-                        else -> R.string.stale
-                    }))
-                    combine(read { cycles.observeDetails(season.id) }, read { categories.observeCategories() },
-                        read { expenses.observeBySeason(season.id) }, read { harvests.observeBySeason(season.id) }
-                    ) { positions, names, costs, collections ->
-                        JournalSource(season, null, positions, names, costs, collections)
-                    }
-                }.collect { next ->
-                    val previous = ui.value
-                    val id = next.season?.id
-                    fun reconcile(filter: ExpenseFilter): ExpenseFilter = when {
-                        id == null && next.message == null -> filter // unresolved or failed read
-                        filter.season != id || next.positions.data?.none { it.cycle.id == filter.cycle } == true ->
-                            filter.copy(season = id, cycle = null)
-                        else -> filter
-                    }
-                    val editing = previous.editing?.takeIf { it.season == id }?.let(::reconcile)
-                    source = next
-                    publish(previous.copy(filter = reconcile(previous.filter), editing = editing,
-                        invalidPeriod = editing != null && previous.invalidPeriod))
+            sources().buffer(0).collect { next ->
+                ensureActive()
+                val previous = ui.value
+                val id = next.id
+                val changed = (id != null || next.message != null) && previous.filter.season != id
+                fun reconcile(filter: ExpenseFilter): ExpenseFilter = when {
+                    id == null && next.message == null -> filter
+                    next.fixed != null || filter.season != id ||
+                        next.positions.data?.none { it.cycle.id == filter.cycle } == true ->
+                        filter.copy(season = id, cycle = null)
+                    else -> filter
                 }
+                val editing = previous.editing?.takeIf {
+                    it.season == id && previous.positions == next.positions.data &&
+                        (previous.mode != JournalMode.EXPENSES || previous.categories == next.categories.data)
+                }?.let(::reconcile)
+                source = next
+                publish(previous.copy(filter = reconcile(previous.filter), editing = editing,
+                    editor = previous.editor.takeIf { editing != null },
+                    scrollVersion = previous.scrollVersion + if (changed) 1 else 0,
+                    invalidPeriod = editing != null && previous.invalidPeriod))
+            }
         }
     }
 
+    internal fun localize(value: JournalLabels) {
+        if (labels == value) return
+        labels = value
+        publish(ui.value)
+    }
+
     private fun publish(s: JournalState) {
-        handle["filter"] = s.filter
-        handle["journalMode"] = s.mode
-        ui.value = source.render(s)
+        val old = ui.value
+        val next = source.render(s, labels)
+        val changed = next.mode != old.mode || old.seasonId != next.seasonId || next.ready != old.ready ||
+            next.failed != old.failed || next.filter != old.filter || next.fixed != old.fixed
+        handle["filter"] = next.filter
+        handle["journalMode"] = next.mode
+        handle["query"] = next.query.takeUnless { next.oversized }
+        handle["scrollVersion"] = next.scrollVersion
+        ui.value = next.copy(inputOwner = if (changed) Any() else next.inputOwner, selectionOwner = Any())
+    }
+
+    fun search(query: String) {
+        val s = ui.value
+        if (s.ready && s.editing == null && query != s.query) publish(s.copy(query = query))
+    }
+
+    fun expand() {
+        val next = !ui.value.expanded
+        handle["expanded"] = next
+        ui.update { it.copy(expanded = next) }
     }
 
     fun select(mode: JournalMode) {
-        if (mode != ui.value.mode) publish(ui.value.copy(mode = mode, editing = null, invalidPeriod = false))
+        if (mode != ui.value.mode) publish(ui.value.copy(mode = mode, editing = null, editor = null, invalidPeriod = false))
     }
 
     fun edit() {
         val s = ui.value
-        if (s.season != null && !s.failed && !s.loading) ui.value = s.copy(editing = s.applied, invalidPeriod = false)
+        if (s.ready && s.editor == null) ui.value = s.copy(editing = s.applied, editor = Any(), invalidPeriod = false)
     }
-    fun cancel() { ui.update { it.copy(editing = null, invalidPeriod = false) } }
+
+    fun cancel() {
+        ui.update { it.copy(editing = null, editor = null, invalidPeriod = false) }
+    }
+
     fun change(filter: ExpenseFilter) {
         val s = ui.value
-        if (s.editing == null || filter.season != s.season?.id) return
-        if (filter.cycle != null && s.positions.none { it.cycle.id == filter.cycle }) return
+        if (s.editing == null || filter.season != s.seasonId) return
+        if (filter.cycle != null && (s.fixed != null || s.positions.none { it.cycle.id == filter.cycle })) return
+        if (filter.category != null && filter.category != s.editing.category &&
+            s.categories.none { it.id == filter.category }) return
         ui.value = s.copy(editing = filter.forMode(s.mode), invalidPeriod = false)
     }
 
@@ -196,13 +345,19 @@ class JournalViewModel @Inject constructor(
         } else commit(draft)
     }
 
+    internal fun remove(expected: JournalState, replacement: ExpenseFilter) {
+        val s = ui.value
+        if (s.ready && s.editor == null && s.selectionOwner === expected.selectionOwner &&
+            s.applied == expected.applied) commit(replacement)
+    }
+
     private fun commit(draft: ExpenseFilter) {
         val s = ui.value
         val filter = if (s.mode == JournalMode.EXPENSES) draft
             else draft.copy(category = s.filter.category, type = s.filter.type)
-        publish(s.copy(filter = filter, editing = null, invalidPeriod = false))
+        publish(s.copy(filter = filter, editing = null, editor = null, invalidPeriod = false))
     }
 
-    fun resetDraft() = change(ExpenseFilter(season = ui.value.season?.id))
-    fun reset() = commit(ExpenseFilter(season = ui.value.season?.id))
+    fun resetDraft() = change(ExpenseFilter(season = ui.value.seasonId))
+    fun reset() = commit(ExpenseFilter(season = ui.value.seasonId))
 }

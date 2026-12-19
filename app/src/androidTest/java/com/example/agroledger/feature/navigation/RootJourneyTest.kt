@@ -66,10 +66,25 @@ class RootJourneyTest {
     @BindValue @JvmField val varieties: VarietyRepository = VarietyRepositoryImpl(db)
     @BindValue @JvmField val cycles: ProductionCycleRepository = ProductionCycleRepositoryImpl(db) { clock }
     @BindValue @JvmField val categories: ExpenseCategoryRepository = ExpenseCategoryRepositoryImpl(db)
+    @Volatile private var pendingDetails: CompletableDeferred<Unit>? = null
+    @Volatile private var failJournal = false
     private val realExpenses = ExpenseRepositoryImpl(db) { clock }
     private var gate: CompletableDeferred<Unit>? = null
     private val started = CompletableDeferred<Unit>()
     @BindValue @JvmField val expenses: ExpenseRepository = object : ExpenseRepository by realExpenses {
+        override fun observeDetailsById(id: UUID): kotlinx.coroutines.flow.Flow<com.example.agroledger.domain.model.ExpenseDetails?> {
+            val wait = pendingDetails ?: return realExpenses.observeDetailsById(id)
+            return kotlinx.coroutines.flow.flow {
+                emit(null)
+                wait.await()
+                emit(realExpenses.observeDetailsById(id).first())
+            }
+        }
+
+        override fun observeBySeason(seasonId: UUID) = if (failJournal) kotlinx.coroutines.flow.flow<Nothing> {
+            throw java.io.IOException()
+        } else realExpenses.observeBySeason(seasonId)
+
         override suspend fun create(input: ExpenseInput, confirmations: Set<SeasonConfirmation>):
             ExpenseResult<com.example.agroledger.domain.model.Expense> {
             started.complete(Unit)
@@ -239,7 +254,7 @@ class RootJourneyTest {
         runBlocking { assertEquals(1230L, harvests.observeBySeason(season).first().items.single().harvest.weightGrams) }
         tap("Журнал")
         see("Всего расходов: 2,05 BYN")
-        see("Всего урожая: 1,23 кг")
+        see("Всего урожая: 0,00123 т")
     }
 
     private fun offset(): Float {
@@ -340,6 +355,7 @@ class RootJourneyTest {
     private fun verifyReopenedFilter(old: List<() -> Boolean>, production: Int = 2) {
         val total = "Всего расходов: $production,00 BYN"
         see(total)
+        tap(total) // Expand the compact breakdown before exercising stale draft callbacks.
         tap("Фильтры")
         find(dialogAction("Производственный")).assertIsSelected()
         dialog("Реализационный")
@@ -678,7 +694,7 @@ class RootJourneyTest {
         see("Всего расходов: 1,00 BYN")
         val before = offset()
         tap("+ Операция")
-        tap("Расход")
+        find(button("Расход") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).performClick()
         tap("Позиция: Выберите позицию")
         dialog("Картофель · Без сорта")
         type("Сумма, BYN", "0")
@@ -826,5 +842,529 @@ class RootJourneyTest {
         tap("Сохранить")
         see("Запись сохранена")
         assertEquals(777L, runBlocking { expenses.observeById(expense.id).first()!!.amountKopecks })
+    }
+
+    private val searchField = "Поиск операций"
+    private val outside = "Запись не подходит под текущий поиск."
+
+    @Test fun journalCommentSearchEditNoticeExactIdAndIndependentHistoryAfterRotation() {
+        val season = seed(costs = 2)
+        selection.value = season
+        see("Позиции: 1")
+        tap("Журнал")
+        tap("Расходы")
+        type(searchField, "сТроКа 0")
+        see("Всего расходов: 1,00 BYN")
+        tap("Итоги выборки · 1 зап.")
+        see("Производственные: 1,00 BYN")
+        val stale = setter(searchField)
+        val oldRow = capture(button("Строка 0"))
+        tap("Строка 0")
+        type("Комментарий (необязательно)", "Перевозка")
+        tap("Сохранить")
+        see(outside)
+        see("Ничего не найдено")
+        compose.runOnIdle { stale(AnnotatedString("Ошибка")); oldRow() }
+        see("сТроКа 0")
+        tap("Открыть запись")
+        see("Перевозка")
+        tap("Назад")
+        selected("Журнал")
+        see("Производственные: 0,00 BYN")
+        tap("Культуры")
+        tap("Без сорта")
+        tap("История")
+        find(hasText("Все") and isSelected())
+        see("Итоги выборки · 3 зап.")
+        type(searchField, "КартоФЕЛЬ")
+        see("Всего расходов: 3,00 BYN")
+        type(searchField, "перевозка")
+        see("Всего расходов: 1,00 BYN")
+        compose.activityRule.scenario.recreate()
+        see("перевозка")
+        val previous = setter(searchField)
+        tap("Перевозка")
+        type("Комментарий (необязательно)", "Вспашка")
+        tap("Сохранить")
+        see(outside)
+        compose.runOnIdle { previous(AnnotatedString("Ошибка")) }
+        see("перевозка")
+        tap("Открыть запись")
+        see("Вспашка")
+        tap("Назад")
+        see("Ничего не найдено")
+        tap("Назад")
+        tap("История")
+        see("Итоги выборки · 3 зап.")
+        tap("Назад")
+        see("Управление выращиванием")
+        tap("Назад")
+        selected("Культуры")
+        tap("Журнал")
+        see("сТроКа 0")
+        find(hasText("Расходы") and isSelected())
+        see("Производственные: 0,00 BYN")
+        assertEquals(season, selection.value)
+    }
+
+    @Test fun journalChipAndSearchRejectRoundTripsAndHiddenConditionsSurviveTheme() {
+        val first = seed(costs = 2)
+        val second = seed("Иное поле", costs = 4)
+        openProductionFilter(first)
+        dialog("Отмена")
+        val remove = hasContentDescription("Снять фильтр Тип: Производственный")
+        val oldChip = capture(remove)
+        val set = setter(searchField)
+        compose.runOnIdle { set(AnnotatedString("С")); set(AnnotatedString("Строка")) }
+        see("Строка")
+        tap("Все")
+        see("Всего расходов: 3,00 BYN")
+        compose.onNode(remove).assertDoesNotExist()
+        tap("Расходы")
+        see("Всего расходов: 2,00 BYN")
+        compose.runOnIdle { oldChip(); set(AnnotatedString("Ошибка")) }
+        see("Строка")
+        find(remove)
+        val late = setter(searchField)
+        selection.value = second
+        see("Всего расходов: 4,00 BYN")
+        selection.value = first
+        see("Всего расходов: 2,00 BYN")
+        compose.runOnIdle { late(AnnotatedString("Ошибка")) }
+        see("Строка")
+        tap("Хозяйство")
+        tap("Настройки")
+        tap("Тёмная")
+        find(hasText("Тёмная") and isSelected())
+        tap("Назад")
+        selected("Журнал")
+        find(remove).performClick()
+        see("Всего расходов: 3,00 BYN")
+        see("Строка")
+        find(hasContentDescription("Очистить поиск")).performClick()
+        compose.onNodeWithText("Строка").assertDoesNotExist()
+    }
+
+    @Test fun historyFilterFocusNestedBackAndTypeChangeKeepAppliedSelection() {
+        selection.value = seed(costs = 1)
+        see("Позиции: 1")
+        tap("Культуры")
+        tap("Без сорта")
+        tap("История")
+        tap("Расходы")
+        tap("Фильтры")
+        find(dialogAction("Отмена") and isFocused())
+        compose.onNode(dialogAction("Позиция: Все")).assertDoesNotExist()
+        val keys = InstrumentationRegistry.getInstrumentation()
+        keys.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        find(isFocused() and hasAnyAncestor(isDialog()))
+        keys.sendKeySync(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+        keys.sendKeySync(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+        find(isFocused() and hasAnyAncestor(isDialog()))
+        dialog("Категория: Все")
+        see("Поиск по названию")
+        find(dialogAction("Отмена") and hasAnyAncestor(list) and isFocused())
+        // Observe the IME on the focused picker window, not on the host Activity.
+        find(hasText("Поиск по названию") and hasSetTextAction()).performClick()
+        lateinit var picker: android.view.View
+        Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.isRoot()).check { view, error ->
+            if (error != null) throw error
+            picker = view
+            assertTrue(picker.hasWindowFocus())
+        }
+        fun awaitIme(visible: Boolean) = compose.waitUntil(10000) {
+            compose.runOnUiThread {
+                picker.hasWindowFocus() &&
+                    picker.rootWindowInsets.isVisible(WindowInsets.Type.ime()) == visible
+            }
+        }
+        awaitIme(true)
+        Espresso.pressBack()
+        awaitIme(false)
+        see("Поиск по названию")
+        Espresso.pressBack()
+        find(dialogAction("Категория: Все") and isFocused())
+        dialog("С даты включительно: Не указана")
+        find(dialogAction("Выбрать"))
+        find(dialogAction("Отмена") and isFocused() and hasAnyAncestor(hasAnyDescendant(hasText("Выбрать"))))
+        Espresso.pressBack()
+        find(dialogAction("С даты включительно: Не указана") and isFocused())
+        Espresso.pressBack()
+        find(button("Фильтры") and isFocused())
+        tap("Фильтры")
+        dialog("Производственный")
+        dialog("Применить")
+        see("Всего расходов: 1,00 BYN")
+        find(list).performScrollToNode(hasText("Строка 0"))
+        tap("Строка 0")
+        tap("На продажу")
+        tap("Сохранить")
+        see("Запись не подходит под выбранные фильтры журнала.")
+        find(list).performScrollToIndex(0)
+        find(hasContentDescription("Снять фильтр Тип: Производственный")).performClick()
+        see("Всего расходов: 2,00 BYN")
+    }
+
+    @Test fun delayedReadStaysNeutralThenHistoryTransferKeepsItsOwnScope() {
+        val season = seed(count = 2, costs = 1)
+        val other = runBlocking { cycles.observeDetails(season).first().single { it.cropName != "Картофель" } }
+        val original = runBlocking {
+            expenses.observeBySeason(season).first().items.single { it.expense.comment == "Строка 0" }
+        }
+        selection.value = season
+        see("Позиции: 2")
+        tap("Журнал")
+        type(searchField, "строка 0")
+        see("Всего расходов: 1,00 BYN")
+        tap("Строка 0")
+        type("Комментарий (необязательно)", "Перенос")
+        val response = CompletableDeferred<Unit>()
+        pendingDetails = response
+        try {
+            tap("Сохранить")
+            see("Запись сохранена")
+            see("Открыть запись")
+            see("Ничего не найдено")
+            compose.onNodeWithText(outside).assertDoesNotExist()
+        } finally {
+            pendingDetails = null
+            response.complete(Unit)
+        }
+        see(outside)
+        tap("Культуры")
+        find(button("Без сорта") and hasText("Картофель")).performClick()
+        tap("История")
+        type(searchField, "перенос")
+        tap("Перенос")
+        tap("Позиция: Картофель · Без сорта")
+        dialog(other.cropName + " · Без сорта")
+        tap("Сохранить")
+        see("Запись относится к другой культуре.")
+        see("перенос")
+        tap("Открыть запись")
+        see("Позиция: " + other.cropName + " · Без сорта")
+        tap("Назад")
+        see("Ничего не найдено")
+        assertEquals(season, selection.value)
+        assertEquals(other.cycle.id, runBlocking { expenses.observeById(original.expense.id).first()!!.cycleId })
+    }
+
+    @Test fun changingCategoryExplainsMismatchWithoutDroppingTheChip() {
+        val season = seed(costs = 1)
+        val category = runBlocking { expenses.observeBySeason(season).first().items.first().categoryName }
+        val target = if (category == "Топливо") "Удобрения" else "Топливо"
+        selection.value = season
+        see("Позиции: 1")
+        tap("Журнал")
+        tap("Расходы")
+        tap("Фильтры")
+        dialog("Категория: Все")
+        type("Поиск по названию", category)
+        dialog(category)
+        dialog("Применить")
+        val chip = hasContentDescription("Снять фильтр Категория: $category")
+        find(chip)
+        find(list).performScrollToNode(hasText("Строка 0"))
+        tap("Строка 0")
+        tap("Категория: $category")
+        type("Поиск по названию", target)
+        dialog(target)
+        tap("Сохранить")
+        see("Запись не подходит под выбранные фильтры журнала.")
+        find(list).performScrollToIndex(0)
+        see("Всего расходов: 1,00 BYN")
+        find(chip).performClick()
+        see("Всего расходов: 2,00 BYN")
+    }
+
+    @Test fun journalFailureRetryThenLandscapeImeAndSearchRetainTheSameRows() {
+        failJournal = true
+        selection.value = seed(costs = 1)
+        see("Позиции: 1")
+        tap("Журнал")
+        see("Не удалось загрузить данные")
+        compose.onNodeWithText("Всего расходов:", substring = true).assertDoesNotExist()
+        failJournal = false
+        tap("Повторить")
+        see("Всего расходов: 2,00 BYN")
+        type(searchField, "Строка 0")
+        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        compose.waitUntil(15000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+        try {
+            find(hasText(searchField) and hasSetTextAction()).performScrollTo().performClick()
+            fun ime() = compose.runOnUiThread {
+                compose.activity.window.decorView.rootWindowInsets.isVisible(WindowInsets.Type.ime())
+            }
+            compose.waitUntil(10000) { ime() }
+            Espresso.pressBack()
+            compose.waitUntil(10000) { !ime() }
+            selected("Журнал")
+            find(list).performScrollToNode(hasText("Всего расходов: 1,00 BYN"))
+            find(list).performScrollToNode(hasText("Строка 0") and !hasSetTextAction())
+        } finally {
+            compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        }
+    }
+
+    @Test fun historyScrollSurvivesDirectEditBackAndRecreationWithIndependentRoot() {
+        selection.value = seed(costs = 25)
+        see("Позиции: 1")
+        tap("Культуры")
+        tap("Без сорта")
+        tap("История")
+        tap("Расходы")
+        type(searchField, "строка")
+        tap("Фильтры")
+        dialog("Производственный")
+        dialog("Применить")
+        see("Итоги выборки · 25 зап.")
+        find(list).performScrollToIndex(14)
+        val before = offset()
+        assertTrue(before > 0)
+        val visible = compose.onAllNodes(hasText("Строка ", substring = true) and hasClickAction())
+            .fetchSemanticsNodes().first { it.boundsInWindow.height > 0 }
+        val text = visible.config[SemanticsProperties.Text].first { it.text.startsWith("Строка ") }.text
+        val old = capture(button(text))
+        tap(text)
+        see("Редактирование расхода")
+        tap("Назад")
+        find(button(text))
+        assertEquals(before, offset(), 0.001f)
+        compose.runOnIdle { old() }
+        find(button(text))
+        compose.activityRule.scenario.recreate()
+        find(button(text))
+        assertEquals(before, offset(), 0.001f)
+        find(list).performScrollToIndex(0)
+        see("строка")
+        find(hasContentDescription("Снять фильтр Тип: Производственный"))
+    }
+
+    private fun openScope(history: Boolean, costs: Int = 2) {
+        selection.value = seed(costs = costs)
+        see("Позиции: 1")
+        if (history) {
+            tap("Культуры")
+            tap("Без сорта")
+            tap("История")
+        } else tap("Журнал")
+        tap("Расходы")
+        see("Всего расходов: ${costs + 1},00 BYN")
+    }
+
+    private fun queryValue() = find(hasText(searchField) and hasSetTextAction()).fetchSemanticsNode()
+        .config[SemanticsProperties.EditableText].text
+
+    @Test fun rootClearRejectsOldTextEvenWhenQueryRepeats() = clearRejectsOldText(false)
+    @Test fun historyClearRejectsOldTextEvenWhenQueryRepeats() = clearRejectsOldText(true)
+
+    private fun clearRejectsOldText(history: Boolean) {
+        openScope(history)
+        tap("Фильтры")
+        dialog("Производственный")
+        dialog("Применить")
+        see("Всего расходов: 2,00 BYN")
+        val field = hasText(searchField) and hasSetTextAction()
+        val clear = hasContentDescription("Очистить поиск")
+        val first = "строка 0"
+        find(field).performClick()
+        val id = find(field and isFocused()).fetchSemanticsNode().id
+        val input = setter(searchField)
+        compose.runOnIdle {
+            input(AnnotatedString("стр"))
+            input(AnnotatedString(first))
+        }
+        assertEquals(id, find(field and isFocused()).fetchSemanticsNode().id)
+        Espresso.closeSoftKeyboard()
+        assertEquals(first, queryValue())
+        val failed = mutableListOf<String>()
+        for (scenario in listOf("sameFrame", "afterFrame", "new", "sameText")) {
+            type(searchField, first)
+            see("Всего расходов: 1,00 BYN")
+            val old = setter(searchField)
+            val erase = capture(clear)
+            val expected = when (scenario) {
+                "new" -> "строка 1"
+                "sameText" -> first
+                else -> ""
+            }
+            if (scenario == "sameFrame") {
+                compose.runOnIdle { erase(); old(AnnotatedString("Строка 2")) }
+            } else {
+                find(clear).performClick()
+                assertEquals("", queryValue())
+                see("Всего расходов: 2,00 BYN")
+                if (expected.isNotEmpty()) type(searchField, expected)
+                compose.runOnIdle { old(AnnotatedString("Строка 2")) }
+            }
+            val actual = queryValue()
+            android.util.Log.i("UXRV", "F01 history=$history scenario=$scenario expected=[$expected] actual=[$actual]")
+            if (actual != expected) {
+                failed += scenario
+                continue
+            }
+            find(hasText("Расходы") and isSelected())
+            find(hasText("Тип: Производственный ×"))
+            val count = if (expected.isEmpty()) 2 else 1
+            see("Итоги выборки · $count зап.")
+            see("Всего расходов: $count,00 BYN")
+            for (i in 0..2) {
+                val row = button("Строка $i")
+                if (i < 2 && (expected.isEmpty() || expected.endsWith(i.toString()))) {
+                    find(list).performScrollToNode(row)
+                    find(row).assertIsDisplayed()
+                } else compose.onNode(row).assertDoesNotExist()
+            }
+            find(list).performScrollToIndex(0)
+        }
+        assertTrue("Old input accepted in $failed", failed.isEmpty())
+    }
+
+    @Test fun rootOffscreenSearchConnectionExpires() = offscreenSearch(false)
+    @Test fun historyOffscreenSearchConnectionExpires() = offscreenSearch(true)
+
+    private fun offscreenSearch(history: Boolean) {
+        openScope(history, 25)
+        // A focused editor can be pinned outside the viewport. Set text without focusing it.
+        val stale = setter(searchField)
+        compose.runOnIdle { stale(AnnotatedString("строка")) }
+        val field = hasText(searchField) and hasSetTextAction()
+        val previousId = find(field).assertIsNotFocused().fetchSemanticsNode().id
+        assertEquals("строка", queryValue())
+        // Any focused control in a lazy item can pin the whole header. The root
+        // has a persistent tab bar outside the list, so it can retain focus instead.
+        if (!history) {
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+            val outside = tab and hasText("Журнал") and isSelected()
+            find(outside).performSemanticsAction(SemanticsActions.RequestFocus)
+            find(outside and isFocused())
+        }
+        // Cross more than one viewport and require actual disposal before returning.
+        find(list).performScrollToIndex(10)
+        find(list).performScrollToIndex(27)
+        if (!history) {
+            val scrolled = offset()
+            android.util.Log.i("UXRV", "F01 root tab focused before scroll, scrolled=$scrolled")
+            assertTrue(scrolled > 0)
+        }
+        compose.waitUntil(10000) { compose.onAllNodes(field).fetchSemanticsNodes().isEmpty() }
+        compose.onNode(field).assertDoesNotExist()
+        find(list).performScrollToIndex(0)
+        val currentId = find(field).fetchSemanticsNode().id
+        assertNotEquals(previousId, currentId)
+        android.util.Log.i("UXRV", "F01 history=$history fieldBefore=$previousId fieldAfter=$currentId")
+        assertEquals("строка", queryValue())
+        compose.runOnIdle { stale(AnnotatedString("ошибка")) }
+        val value = queryValue()
+        android.util.Log.i("UXRV", "F01 history=$history remount query=[$value]")
+        assertEquals("строка", value)
+        see("Всего расходов: 26,00 BYN")
+        type(searchField, "строка 0")
+        see("Всего расходов: 1,00 BYN")
+    }
+
+    @Test fun rootFilterCancelAndBackInvalidateBackgroundActions() = rejectBackgroundActions(false)
+    @Test fun historyFilterCancelAndBackInvalidateBackgroundActions() = rejectBackgroundActions(true)
+
+    private fun rejectBackgroundActions(history: Boolean) {
+        openScope(history)
+        val mode = hasText("Все") and isSelectable()
+        val costs = hasText("Расходы") and isSelected()
+        val summary = button("Итоги выборки · 3 зап.")
+        val breakdown = hasText("Производственные: 2,00 BYN")
+        val row = button("Строка 2")
+        val edit = hasText("Редактирование расхода")
+        val failed = mutableListOf<String>()
+        fun visible(m: SemanticsMatcher) = compose.onAllNodes(m).fetchSemanticsNodes().isNotEmpty()
+        for (back in listOf(false, true)) for (target in listOf("row", "summary", "mode")) {
+            val position = offset()
+            val old = mapOf("row" to capture(row), "summary" to capture(summary), "mode" to capture(mode))
+            tap("Фильтры")
+            dialog("Производственный")
+            compose.runOnIdle { old.values.forEach { it() } }
+            find(dialogAction("Производственный")).assertIsSelected()
+            find(costs)
+            see("Всего расходов: 3,00 BYN")
+            compose.onNode(breakdown).assertDoesNotExist()
+            // Establish keyboard focus before checking the return to the trigger.
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+            find(isFocused() and hasAnyAncestor(isDialog()))
+            if (back) Espresso.pressBack() else {
+                val cancel = capture(dialogAction("Отмена"))
+                compose.runOnIdle { cancel() }
+            }
+            find(button("Фильтры") and isFocused())
+            compose.runOnIdle { old.getValue(target)() }
+            compose.waitForIdle()
+            val changed = when (target) {
+                "row" -> visible(edit) || !visible(costs)
+                "summary" -> visible(breakdown)
+                else -> !visible(costs)
+            }
+            android.util.Log.i("UXRV", "F02 history=$history back=$back target=$target changed=$changed")
+            if (changed) {
+                failed += "$target back=$back"
+                when (target) {
+                    "row" -> tap("Назад")
+                    "summary" -> find(summary).performClick()
+                    else -> tap("Расходы")
+                }
+            }
+            find(costs)
+            find(row)
+            see("Всего расходов: 3,00 BYN")
+            compose.onNode(breakdown).assertDoesNotExist()
+            assertEquals(position, offset(), 0.001f)
+        }
+        val previous = capture(row)
+        tap("Фильтры")
+        dialog("Отмена")
+        tap("Фильтры")
+        dialog("Реализационный")
+        compose.runOnIdle { previous() }
+        find(dialogAction("Реализационный")).assertIsSelected()
+        dialog("Производственный")
+        dialog("Применить")
+        see("Всего расходов: 2,00 BYN")
+        find(mode).performClick()
+        see("Всего расходов: 3,00 BYN")
+        find(summary).performClick()
+        see("Записей расходов — 3 · сборов — 0")
+        find(row).performClick()
+        see("Редактирование расхода")
+        tap("Назад")
+        see("Записей расходов — 3 · сборов — 0")
+        assertTrue("Stale actions accepted $failed", failed.isEmpty())
+    }
+
+    @Test fun inactiveTabsKeepTheirScrollUntilTheSeasonChanges() {
+        val first = seed(count = 22, costs = 24)
+        val second = seed("Второе поле", count = 20, costs = 25)
+        selection.value = first
+        see("Позиции: 22")
+        tap("Культуры")
+        find(list).performScrollToIndex(9)
+        val crops = offset()
+        tap("Журнал")
+        see("Итоги выборки · 25 зап.")
+        find(list).performScrollToIndex(16)
+        val journal = offset()
+        assertTrue(crops > 0 && journal > 0)
+        tap("Культуры")
+        assertEquals(crops, offset(), 0.001f)
+        tap("Журнал")
+        assertEquals(journal, offset(), 0.001f)
+        tap("Обзор")
+        selection.value = second
+        see("Позиции: 20")
+        tap("Культуры")
+        see("Культуры: 20")
+        val nextCrops = offset()
+        tap("Журнал")
+        see("Итоги выборки · 26 зап.")
+        val nextJournal = offset()
+        android.util.Log.i("UXRV", "V01 same=$crops,$journal changed=$nextCrops,$nextJournal")
+        assertEquals(0f, nextCrops, 0.001f)
+        assertEquals(0f, nextJournal, 0.001f)
     }
 }

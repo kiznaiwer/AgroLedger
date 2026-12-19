@@ -1,25 +1,33 @@
 package com.example.agroledger.feature.expense
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource as str
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.agroledger.R
 import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.validation.Byn
-import com.example.agroledger.domain.validation.MassUnit
 import com.example.agroledger.feature.productioncycle.*
 import com.example.agroledger.feature.season.displayText
+import com.example.agroledger.ui.formatting.formatMass
+import com.example.agroledger.ui.theme.Spacing
 import java.util.UUID
 
+// Also used by the I05 confirmation. Its complete contents must remain available.
 @Composable
 internal fun ExpenseInfo(row: ExpenseDetails) {
     Text(str(R.string.dated_amount, row.expense.date.displayText(), Byn.format(row.expense.amountKopecks)),
@@ -30,124 +38,198 @@ internal fun ExpenseInfo(row: ExpenseDetails) {
     row.expense.comment?.let { Text(it) }
 }
 
-internal fun LazyListScope.expenseHistory(list: ExpenseList, emptyMessage: Int, edit: (UUID) -> Unit) {
-    item {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ExpenseSummary(list.totals, breakdown = true)
-            if (list.items.isEmpty()) Text(str(emptyMessage))
-        }
-    }
-    items(list.items, key = { "expense:${it.expense.id}" }) { row ->
-        Card({ edit(row.expense.id) }, Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) { ExpenseInfo(row) }
-        }
-    }
-}
+@Composable
+internal fun journalLabels() = JournalLabels(str(R.string.journal_expense), str(R.string.journal_harvest),
+    ExpenseType.PRODUCTION.label(), ExpenseType.SELLING.label())
 
 @Composable
-internal fun HarvestInfo(row: HarvestDetails, showPosition: Boolean = true) {
-    Text(str(R.string.journal_dated_mass, row.harvest.date.displayText(), MassUnit.KILOGRAM.format(row.harvest.weightGrams)),
-        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-    if (showPosition) Text(positionName(row.cropName, row.varietyName))
-    row.harvest.comment?.let { Text(it) }
-}
-
-@Composable
-internal fun JournalModes(selected: JournalMode, select: (JournalMode) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+internal fun JournalModes(s: JournalState, editor: FilterEditor) {
+    val generation = editor.generation
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s2)) {
         JournalMode.entries.forEach { mode ->
             val label = when (mode) {
                 JournalMode.ALL -> R.string.any_choice
                 JournalMode.EXPENSES -> R.string.journal_expenses
                 JournalMode.HARVEST -> R.string.journal_harvest
             }
-            FilterChip(selected == mode, { select(mode) }, label = { Text(str(label)) },
-                leadingIcon = if (selected == mode) ({ Text(str(R.string.journal_selected)) }) else null)
+            key(editor, generation, s.inputOwner) {
+                FilterChip(s.mode == mode, {
+                    if (generation === editor.generation && editor.current(s)) editor.vm.select(mode)
+                }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), label = { Text(str(label)) },
+                    leadingIcon = if (s.mode == mode) ({ Text(str(R.string.journal_selected)) }) else null)
+            }
         }
     }
 }
 
 @Composable
-private fun ExpenseSummary(totals: ExpenseTotals, breakdown: Boolean) {
-    Text(str(R.string.expense_total, Byn.format(totals.totalKopecks)),
-        style = MaterialTheme.typography.titleLarge)
-    if (breakdown) {
-        Text(str(R.string.production_total, Byn.format(totals.productionKopecks)))
-        Text(str(R.string.selling_total, Byn.format(totals.sellingKopecks)))
+internal fun JournalTools(editor: FilterEditor, s: JournalState) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Keep an input connection across keystrokes, never across journal contexts.
+    val generation = editor.generation
+    @Composable fun search(modifier: Modifier) {
+        var refocus by remember(editor, s.inputOwner) { mutableStateOf<Any?>(null) }
+        val connection = remember(editor, generation, s.inputOwner) { FocusRequester() }
+        key(connection) {
+            var attached by remember { mutableStateOf(true) }
+            var focused by remember { mutableStateOf(false) }
+            DisposableEffect(connection) { onDispose { attached = false } }
+            fun live() = attached && generation === editor.generation && editor.current(s)
+            OutlinedTextField(s.query, { if (live()) editor.vm.search(it) },
+                modifier.focusRequester(connection).onFocusChanged { focused = it.isFocused },
+                singleLine = true, label = { Text(str(R.string.journal_search)) },
+                trailingIcon = if (s.query.isEmpty()) null else ({
+                    val label = str(R.string.clear_query)
+                    IconButton({
+                        if (live() && editor.selection(s)) {
+                            editor.clearSearch()
+                            if (focused) refocus = editor.generation
+                        }
+                    }, Modifier.size(48.dp).semantics { contentDescription = label }) { Text("×") }
+                }))
+            val window = LocalWindowInfo.current
+            if (refocus === generation) LaunchedEffect(connection) {
+                refocus = null
+                if (live() && window.isWindowFocused) connection.requestFocus()
+            }
+        }
+    }
+    @Composable fun filters() {
+        OutlinedButton({
+            if (generation === editor.generation && editor.selection(s)) {
+                keyboard?.hide()
+                editor.open()
+            }
+        }, Modifier.focusRequester(editor.trigger).heightIn(min = Spacing.touchTarget),
+            contentPadding = PaddingValues(horizontal = Spacing.s3)) { Text(str(R.string.filters)) }
+        RestoreFilterFocus(editor)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 312.dp && LocalDensity.current.fontScale <= 1.15f) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.s2)) {
+                search(Modifier.weight(1f))
+                filters()
+            }
+        } else Column {
+            search(Modifier.fillMaxWidth())
+            filters()
+        }
+    }
+    if (s.oversized) ErrorLabel(R.string.journal_large)
+    if (s.applied.active) key(editor, generation, s.selectionOwner) { ActiveConditions(s, editor, generation) }
+}
+
+@Composable
+private fun ActiveConditions(s: JournalState, editor: FilterEditor, generation: Any) {
+    val f = s.applied
+    @Composable fun chip(name: String, removed: ExpenseFilter) {
+        val label = str(R.string.journal_remove, name)
+        OutlinedButton({
+            if (editor.generation === generation && editor.selection(s)) editor.vm.remove(s, removed)
+        }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = label },
+            shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(Spacing.s2)) {
+            Text(str(R.string.journal_chip, name))
+        }
+    }
+    @Composable fun field(label: Int, value: String) = str(R.string.field, str(label), value)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s2)) {
+        f.cycle?.let { id ->
+            val row = s.positions.find { it.cycle.id == id }
+            if (row != null) chip(field(R.string.details, positionName(row.cropName, row.varietyName)),
+                f.copy(cycle = null))
+        }
+        f.category?.let { id ->
+            val name = s.categories.find { it.id == id }?.name ?: str(R.string.missing)
+            chip(field(R.string.category, name), f.copy(category = null))
+        }
+        f.type?.let { chip(field(R.string.journal_filter_type, it.label()), f.copy(type = null)) }
+        f.from?.let { chip(str(R.string.journal_from, it.displayText()), f.copy(from = null)) }
+        f.to?.let { chip(str(R.string.journal_to, it.displayText()), f.copy(to = null)) }
+        TextButton({ if (editor.generation === generation && editor.selection(s)) editor.vm.reset() }) { Text(str(R.string.reset_filters)) }
     }
 }
 
 @Composable
-private fun JournalTotals(s: JournalState) {
-    s.harvests.data?.let {
-        Text(str(R.string.journal_harvest_total, MassUnit.KILOGRAM.format(it.totalGrams)),
-            style = MaterialTheme.typography.titleLarge)
+private fun JournalTotals(s: JournalState, editor: FilterEditor, generation: Any) {
+    val totals = s.expenses.data?.totals
+    val mass = s.harvests.data?.totalGrams
+    val action = str(if (s.expanded) R.string.journal_collapse else R.string.journal_expand)
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = action) {
+            if (generation === editor.generation && editor.selection(s) &&
+                editor.vm.state.value.expanded == s.expanded) editor.vm.expand()
+        }.padding(horizontal = Spacing.s3, vertical = Spacing.s2)) {
+            Row {
+                Text(str(R.string.journal_count, s.rows.size), Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall)
+                Text(if (s.expanded) "▴" else "▾", Modifier.clearAndSetSemantics {})
+            }
+            val style = if (s.expanded) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium
+            if (totals != null) {
+                Text(str(R.string.journal_cost_sum, money(totals.totalKopecks)), style = style)
+                if (s.expanded && s.mode == JournalMode.EXPENSES) {
+                    Text(str(R.string.journal_production_sum, money(totals.productionKopecks)), style = style)
+                    Text(str(R.string.journal_selling_sum, money(totals.sellingKopecks)), style = style)
+                }
+            }
+            if (mass != null) Text(str(R.string.journal_mass_sum, formatMass(mass)), style = style)
+            if (s.expanded && s.mode == JournalMode.ALL) {
+                Text(str(R.string.journal_breakdown, s.expenses.data!!.items.size, s.harvests.data!!.items.size))
+            }
+            if (s.expanded && s.mode == JournalMode.HARVEST && s.rows.isNotEmpty()) {
+                Text(str(R.string.journal_span, s.rows.last().date.displayText(), s.rows.first().date.displayText()))
+            }
+        }
     }
-    s.expenses.data?.let { ExpenseSummary(it.totals, breakdown = s.mode == JournalMode.EXPENSES) }
-    if (s.rows.isEmpty() && s.positions.isNotEmpty()) Text(str(if (!s.empty) R.string.no_matches else when (s.mode) {
+    if (s.rows.isEmpty()) Text(str(if (!s.empty) R.string.no_matches else when (s.mode) {
         JournalMode.ALL -> R.string.journal_empty
         JournalMode.EXPENSES -> R.string.no_expenses
         JournalMode.HARVEST -> R.string.details_no_harvest
     }))
 }
 
-// The root VM outlives the dialog. Only the opening owns a token, never a draft value.
-internal class FilterEditor(val vm: JournalViewModel) {
-    var session by mutableStateOf<Any?>(null)
-        private set
-
-    fun open() {
-        if (vm.state.value.editing != null) return
-        vm.edit()
-        if (vm.state.value.editing != null) session = Any()
-    }
-
-    fun apply() {
-        vm.apply()
-        if (vm.state.value.editing == null) session = null
-    }
-
-    fun close() {
-        if (session == null) return
-        session = null
-        vm.cancel()
-    }
-}
-
-@Composable
-internal fun rememberFilterEditor(vm: JournalViewModel): FilterEditor {
-    val editor = remember(vm) { FilterEditor(vm) }
-    DisposableEffect(editor) { onDispose { editor.close() } }
-    return editor
-}
-
-@Composable
-internal fun FilterActions(editor: FilterEditor, s: JournalState, active: () -> Boolean = { true }) {
-    OutlinedButton({ if (active()) editor.open() }) { Text(str(R.string.filters)) }
-    if (s.applied.active) TextButton({ if (active()) editor.vm.reset() }) { Text(str(R.string.reset_filters)) }
-}
-
 internal fun LazyListScope.journalRows(
-    vm: JournalViewModel,
-    s: JournalState,
-    edit: (UUID) -> Unit,
-    editHarvest: (UUID) -> Unit,
+    editor: FilterEditor, s: JournalState, edit: (UUID) -> Unit, editHarvest: (UUID) -> Unit,
 ) {
-    val season = s.season
-    if (!s.failed && !s.loading && season != null) item { JournalTotals(s) }
-    items(s.rows, key = { it.key }) { entry ->
-        Card({
-            if (vm.state.value.season?.id == season?.id && entry in vm.state.value.rows) {
-                when (entry) {
-                    is JournalRow.Cost -> edit(entry.row.expense.id)
-                    is JournalRow.Collection -> editHarvest(entry.row.harvest.id)
-                }
+    if (!s.ready || s.positions.isEmpty()) return
+    item("summary") {
+        val generation = editor.generation
+        key(editor, generation, s.selectionOwner) { Column { JournalTotals(s, editor, generation) } }
+    }
+    s.rows.forEachIndexed { index, entry ->
+        if (s.rows.getOrNull(index - 1)?.date != entry.date) {
+            item("day:${entry.date}") {
+                Text(entry.date.displayText(), Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }
-        }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-            Column(Modifier.padding(16.dp)) {
-                when (entry) {
-                    is JournalRow.Cost -> ExpenseInfo(entry.row)
-                    is JournalRow.Collection -> HarvestInfo(entry.row)
+        }
+        item(entry.key, contentType = "operation") {
+            val generation = editor.generation
+            key(editor, generation, s.selectionOwner) {
+                val label = str(if (entry is JournalRow.Cost) R.string.edit_expense else R.string.journal_edit_harvest)
+                Column(Modifier.testTag(entry.key).fillMaxWidth().heightIn(min = 56.dp).clickable(onClickLabel = label) {
+                    if (generation === editor.generation && editor.selection(s) && entry in editor.vm.state.value.rows) {
+                        when (entry) {
+                            is JournalRow.Cost -> edit(entry.row.expense.id)
+                            is JournalRow.Collection -> editHarvest(entry.row.harvest.id)
+                        }
+                    }
+                }) {
+                    when (entry) {
+                        is JournalRow.Cost -> with(entry.row) {
+                            RowTitle(str(R.string.journal_expense), money(expense.amountKopecks.toBigInteger()))
+                            Text(positionName(cropName, varietyName), style = MaterialTheme.typography.bodyMedium)
+                            Text(str(R.string.journal_pair, categoryName, expense.type.label()),
+                                style = MaterialTheme.typography.bodyMedium)
+                            Preview(expense.comment)
+                        }
+                        is JournalRow.Collection -> with(entry.row) {
+                            RowTitle(str(R.string.journal_harvest), formatMass(harvest.weightGrams))
+                            Text(positionName(cropName, varietyName), style = MaterialTheme.typography.bodyMedium)
+                            Preview(harvest.comment)
+                        }
+                    }
+                    HorizontalDivider()
                 }
             }
         }
@@ -155,126 +237,49 @@ internal fun LazyListScope.journalRows(
 }
 
 @Composable
-fun JournalScreen(vm: JournalViewModel, back: () -> Unit, categories: () -> Unit,
-                  create: (UUID) -> Unit, edit: (UUID) -> Unit,
-                  createHarvest: (UUID) -> Unit, editHarvest: (UUID) -> Unit) {
-    val s = vm.state.collectAsStateWithLifecycle().value
-    val season = s.season
-    val filters = rememberFilterEditor(vm)
-    var choice by remember(season?.id, s.mode, s.failed, s.loading) { mutableStateOf<Any?>(null) }
-    fun add(action: (UUID) -> Unit) {
-        val current = vm.state.value
-        if (season != null && current.season?.id == season.id && current.mode == s.mode &&
-            !current.loading && !current.failed && current.positions.isNotEmpty()) action(season.id)
+private fun RowTitle(kind: String, value: String) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(kind, style = MaterialTheme.typography.titleSmall)
+        Text(value, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
     }
-    Page(str(R.string.operations), back) {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-            item {
-                if (season != null) {
-                    Text(status(season.name, season.status), style = MaterialTheme.typography.titleLarge)
-                    JournalModes(s.mode, vm::select)
+}
+
+@Composable
+private fun Preview(comment: String?) {
+    comment?.let {
+        Text(it.take(160), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+internal fun HistoryScreen(
+    s: JournalState, filters: FilterEditor, modifier: Modifier, back: () -> Unit,
+    edit: (UUID) -> Unit, editHarvest: (UUID) -> Unit,
+) {
+    val list = rememberLazyListState()
+    TextButton(back) { Text(str(R.string.back)) }
+    LazyColumn(modifier.fillMaxWidth(), state = if (s.ready) list else rememberLazyListState(),
+        contentPadding = PaddingValues(bottom = Spacing.s4), verticalArrangement = Arrangement.spacedBy(Spacing.s1)) {
+        item("context") {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.s1)) {
+                Text(str(R.string.culture_history), Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge)
+                s.fixed?.let { row ->
+                    Text(positionName(row.cropName, row.varietyName), style = MaterialTheme.typography.titleMedium)
+                    Text(status(row.seasonName, row.seasonStatus))
+                    JournalModes(s, filters)
                 }
                 when {
-                    s.message != null -> Text(str(requireNotNull(s.message)))
-                    s.failed -> Retry(vm::retry)
+                    s.failed || s.message != null -> Retry({
+                        if (filters.selection(s)) filters.vm.retry()
+                    }, s.message ?: R.string.load_failed)
                     s.loading -> CircularProgressIndicator()
-                    s.positions.isEmpty() -> Text(str(R.string.no_positions))
-                    season != null -> {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            when (s.mode) {
-                                JournalMode.ALL -> Button({ choice = Any() }) { Text(str(R.string.journal_add)) }
-                                JournalMode.EXPENSES -> Button({ add(create) }) { Text(str(R.string.add_expense)) }
-                                JournalMode.HARVEST -> Button({ add(createHarvest) }) { Text(str(R.string.details_add_harvest)) }
-                            }
-                            FilterActions(filters, s)
-                        }
-                    }
+                    s.ready -> JournalTools(filters, s)
                 }
-                TextButton(categories) { Text(str(R.string.expense_categories)) }
             }
-            journalRows(vm, s, edit, editHarvest)
         }
-    }
-    val dialog = choice
-    if (dialog != null && s.positions.isNotEmpty()) {
-        fun choose(action: (UUID) -> Unit) {
-            if (choice !== dialog) return
-            choice = null
-            add(action)
-        }
-        AlertDialog(onDismissRequest = { if (choice === dialog) choice = null }, title = { Text(str(R.string.journal_choose)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    OutlinedButton({ choose(create) }, Modifier.fillMaxWidth()) {
-                        Text(str(R.string.journal_expense))
-                    }
-                    OutlinedButton({ choose(createHarvest) }, Modifier.fillMaxWidth()) {
-                        Text(str(R.string.journal_harvest))
-                    }
-                }
-            },
-            confirmButton = { TextButton({ if (choice === dialog) choice = null }) { Text(str(R.string.season_cancel)) } })
+        journalRows(filters, s, edit, editHarvest)
     }
     FilterDialog(filters, s)
-}
-
-@Composable
-internal fun FilterDialog(editor: FilterEditor, s: JournalState, active: () -> Boolean = { true }) {
-    val token = editor.session ?: return
-    val f = s.editing ?: return
-    val vm = editor.vm
-
-    fun dispatch(action: (ExpenseFilter) -> Unit) {
-        val current = vm.state.value
-        val draft = current.editing ?: return
-        if (editor.session === token && active() && current.mode == s.mode &&
-            current.season?.id == f.season && draft.season == f.season) {
-            action(draft)
-        }
-    }
-
-    key(token) {
-        DisposableEffect(editor, token) {
-            onDispose { if (editor.session === token) editor.close() }
-        }
-        AlertDialog(onDismissRequest = { dispatch { editor.close() } }, title = { Text(str(R.string.filters)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    FilterField(f.cycle != null, R.string.clear_position_filter, {
-                        dispatch { vm.change(it.copy(cycle = null)) }
-                    }) {
-                        ExpenseChoice(R.string.details, s.positions.options(), f.cycle, R.string.any_choice) { id ->
-                            dispatch { vm.change(it.copy(cycle = id)) }
-                        }
-                    }
-                    if (s.mode == JournalMode.EXPENSES) {
-                        FilterField(f.category != null, R.string.clear_category_filter, {
-                            dispatch { vm.change(it.copy(category = null)) }
-                        }) {
-                            ExpenseChoice(R.string.category, s.categories.map { it.id to it.name },
-                                f.category, R.string.any_choice) { id ->
-                                dispatch { vm.change(it.copy(category = id)) }
-                            }
-                        }
-                        TypeOptions(f.type, true) { type ->
-                            dispatch { draft -> vm.change(draft.copy(type = type.takeUnless { it == draft.type })) }
-                        }
-                    }
-                    FilterField(f.from != null, R.string.clear_period_start, {
-                        dispatch { vm.change(it.copy(from = null)) }
-                    }) {
-                        DateField(R.string.period_start, f.from) { date -> dispatch { vm.change(it.copy(from = date)) } }
-                    }
-                    FilterField(f.to != null, R.string.clear_period_end, {
-                        dispatch { vm.change(it.copy(to = null)) }
-                    }) {
-                        DateField(R.string.period_end, f.to) { date -> dispatch { vm.change(it.copy(to = date)) } }
-                    }
-                    if (s.invalidPeriod) ErrorLabel(R.string.season_error_date_range)
-                    TextButton({ dispatch { vm.resetDraft() } }) { Text(str(R.string.reset_filters)) }
-                }
-            },
-            confirmButton = { TextButton({ dispatch { editor.apply() } }) { Text(str(R.string.apply_filter)) } },
-            dismissButton = { TextButton({ dispatch { editor.close() } }) { Text(str(R.string.season_cancel)) } })
-    }
 }

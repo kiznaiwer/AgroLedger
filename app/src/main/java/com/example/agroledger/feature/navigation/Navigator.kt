@@ -17,6 +17,9 @@ internal enum class Section { Overview, Crops, Journal }
 internal class RootOwner(val section: Section)
 internal class Panel(val seasonId: UUID? = null, val mode: JournalMode? = null, val picker: Boolean = false)
 internal class EntryOwner(val visit: Visit, val model: ViewModel?, onBack: (EntryOwner) -> Unit) {
+    var interaction by mutableStateOf(Any())
+        private set
+    fun leave() { interaction = Any() }
     val back: () -> Unit = { onBack(this) }
 }
 
@@ -99,6 +102,7 @@ internal class Navigator(
     fun open(owner: EntryOwner, route: NavKey) {
         if (active(owner) && route != owner.visit.route) {
             notice = null
+            owner.leave()
             stack.add(Visit(route))
         }
     }

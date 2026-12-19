@@ -751,4 +751,197 @@ class ExpensePresentationTest {
         assertNull(message.reason(a.id, journal.copy(mode = JournalMode.ALL,
             filter = ExpenseFilter(type = ExpenseType.SELLING, from = today, to = today))))
     }
+
+    private val labels = JournalLabels("Расход", "Урожай", "Производственный", "Реализационный")
+
+    @Test fun journalSearchUsesEachWholeFieldAndLatestNamesWithoutNumericMetadata() = runTest(dispatcher) {
+        val cost = row.copy(varietyName = "Белый ранний", expense = item.copy(comment = "а".repeat(900) + " Сухая\n земля"))
+        val collection = harvest.copy(harvest = harvest.harvest.copy(comment = "После дождя"))
+        expenses.list(a.id).value = Result.success(ExpenseList(listOf(cost)))
+        harvests.bySeason.value = HarvestList(listOf(collection))
+        val vm = operations()
+        vm.localize(labels)
+        runCurrent()
+        fun expect(text: String, n: Int, kopecks: Long, grams: Long) {
+            vm.search(text)
+            val s = vm.state.value
+            assertEquals(text, n, s.rows.size)
+            assertEquals(text, kopecks.toBigInteger(), s.expenses.data!!.totals.totalKopecks)
+            assertEquals(text, grams.toBigInteger(), s.harvests.data!!.totalGrams)
+        }
+        for (text in listOf("  лУК ", "\n\t", "")) expect(text, 2, 123, Long.MAX_VALUE)
+        for (text in listOf("БЕЛЫЙ\u00a0  ран", "слуГ", "расХОД", "Производственный", "сухая земля")) {
+            expect(text, 1, 123, 0)
+        }
+        for (text in listOf("урОЖай", "ПОСЛЕ дождЯ")) expect(text, 1, 0, Long.MAX_VALUE)
+        for (text in listOf("123", "1,23", Long.MAX_VALUE.toString(), today.toString(), item.id.toString(),
+            "PRODUCTION", "лук белый", a.name)) expect(text, 0, 0, 0)
+        expect("новое", 0, 0, 0)
+        expenses.list(a.id).value = Result.success(ExpenseList(listOf(cost.copy(categoryName = "Новое"))))
+        runCurrent()
+        expect("новое", 1, 123, 0)
+        expenses.list(a.id).value = Result.success(ExpenseList(emptyList()))
+        runCurrent()
+        expect("новое", 0, 0, 0)
+        assertFalse(vm.state.value.empty)
+        vm.select(JournalMode.EXPENSES)
+        assertTrue(vm.state.value.empty)
+    }
+
+    @Test fun exactFilteredSearchChipsRestorationAndSeasonRoundTripRejectStaleEvents() = runTest(dispatcher) {
+        val handle = SavedStateHandle()
+        val max = item.copy(amountKopecks = Long.MAX_VALUE, comment = "семена")
+        val data = listOf(max, max.copy(id = randomUUID()), max.copy(id = randomUUID(), comment = "навоз"),
+            max.copy(id = randomUUID(), date = today.minusDays(1)), max.copy(id = randomUUID(), categoryId = randomUUID()),
+            max.copy(id = randomUUID(), cycleId = randomUUID()), max.copy(id = randomUUID(), type = ExpenseType.SELLING))
+        expenses.list(a.id).value = Result.success(ExpenseList(data.map { row.copy(expense = it) }))
+        val vm = operations(handle)
+        vm.localize(labels)
+        runCurrent()
+        vm.select(JournalMode.EXPENSES)
+        vm.search("СЕМЕНА")
+        vm.edit()
+        val f = ExpenseFilter(a.id, first.id, category.id, item.type, today, today)
+        vm.change(f)
+        vm.apply()
+        vm.expand()
+        val before = vm.state.value
+        assertEquals(2, before.rows.size)
+        assertEquals(BigInteger("18446744073709551614"), before.expenses.data!!.totals.totalKopecks)
+        vm.remove(before, f.copy(from = null))
+        assertEquals(3, vm.state.value.rows.size)
+        vm.edit()
+        vm.change(f)
+        vm.apply()
+        vm.remove(before, f.copy(to = null))
+        assertEquals(f, vm.state.value.filter)
+        val restored = operations(SavedStateHandle(handle.keys().associateWith { handle.get<Any?>(it) }))
+        restored.localize(labels)
+        runCurrent()
+        assertTrue(restored.state.value.expanded)
+        assertEquals(before.rows, restored.state.value.rows)
+        assertEquals(before.query, restored.state.value.query)
+        vm.edit()
+        vm.resetDraft()
+        vm.cancel()
+        assertEquals(f, vm.state.value.filter)
+        val old = vm.state.value
+        selected.value = b.id
+        runCurrent()
+        selected.value = a.id
+        runCurrent()
+        assertNotSame(old.inputOwner, vm.state.value.inputOwner)
+        assertEquals(f.copy(cycle = null), vm.state.value.filter)
+        vm.select(JournalMode.ALL)
+        vm.reset()
+        assertEquals(ExpenseFilter(a.id, category = category.id, type = item.type), vm.state.value.filter)
+        assertEquals(6, vm.state.value.rows.size)
+        vm.search("X".repeat(32769))
+        assertTrue(vm.state.value.oversized)
+        assertEquals(32769, vm.state.value.query.length)
+        assertNull(handle.get<String>("query"))
+    }
+
+    @Test fun historyRejectsForeignRowsSurvivesSelectionAndCancelsOnMissingOrFailedPosition() = runTest(dispatcher) {
+        val position = ProductionCycleDetails(first, "Лук", null, a.name, a.status)
+        val source = MutableStateFlow<Result<ProductionCycleDetails?>>(Result.success(position))
+        val directory = object : ProductionCycleRepository by cycles {
+            override fun observeDetailsById(id: UUID) = source.map { it.getOrThrow() }
+        }
+        val foreign = row.copy(expense = item.copy(cycleId = second.id))
+        expenses.list(first.id).value = Result.success(ExpenseList(listOf(row, foreign, row.copy(seasonId = b.id))))
+        harvests.byCycle.value = HarvestList(listOf(harvest, harvest.copy(seasonId = b.id),
+            harvest.copy(harvest = harvest.harvest.copy(cycleId = second.id))))
+        val root = operations()
+        val vm = HistoryViewModel(directory, categories, expenses, harvests, SavedStateHandle())
+        models += vm
+        vm.load(first.id)
+        vm.localize(labels)
+        runCurrent()
+        assertEquals(listOf(JournalRow.Cost(row), JournalRow.Collection(harvest)), vm.state.value.rows)
+        vm.select(JournalMode.EXPENSES)
+        vm.search("услуги")
+        vm.edit()
+        vm.change(ExpenseFilter(a.id, first.id))
+        assertNull(vm.state.value.editing!!.cycle)
+        vm.cancel()
+        selected.value = b.id
+        runCurrent()
+        assertEquals(1, vm.state.value.rows.size)
+        assertEquals(b, root.state.value.season)
+        assertEquals("", root.state.value.query)
+        assertEquals(JournalMode.ALL, root.state.value.mode)
+        source.value = Result.success(null)
+        runCurrent()
+        assertEquals(R.string.missing, vm.state.value.message)
+        assertNull(vm.state.value.expenses.data)
+        assertEquals(0, expenses.list(first.id).subscriptionCount.value)
+        source.value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(vm.state.value.failed)
+        source.value = Result.success(position)
+        vm.retry()
+        runCurrent()
+        assertEquals(1, source.subscriptionCount.value)
+        assertEquals(1, expenses.list(first.id).subscriptionCount.value)
+        assertEquals("услуги", vm.state.value.query)
+        assertEquals(1, vm.state.value.rows.size)
+        vm.select(JournalMode.ALL)
+        expenses.list(first.id).value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(vm.state.value.failed)
+        assertNull(vm.state.value.harvests.data)
+        vm.select(JournalMode.HARVEST)
+        assertFalse(vm.state.value.failed)
+        assertEquals(BigInteger.ZERO, vm.state.value.harvests.data!!.totalGrams)
+    }
+
+    @Test fun categoryFailureOnlyBlocksExpensesAndRetryKeepsZeroAndSearch() = runTest(dispatcher) {
+        var fail = true
+        val directory = object : ExpenseCategoryRepository by categories {
+            override fun observeCategories() = flow {
+                if (fail) throw IOException()
+                emit(listOf(category))
+            }
+        }
+        val zero = row.copy(expense = item.copy(type = ExpenseType.SELLING, amountKopecks = 0))
+        expenses.list(a.id).value = Result.success(ExpenseList(listOf(zero)))
+        harvests.bySeason.value = HarvestList(listOf(harvest))
+        val vm = JournalViewModel(seasons, store, cycles, directory, expenses, harvests, SavedStateHandle())
+        models += vm
+        vm.localize(labels)
+        runCurrent()
+        assertEquals(2, vm.state.value.rows.size)
+        vm.select(JournalMode.HARVEST)
+        assertEquals(1, vm.state.value.rows.size)
+        vm.search("реализационный")
+        vm.select(JournalMode.EXPENSES)
+        assertTrue(vm.state.value.failed)
+        assertNull(vm.state.value.expenses.data)
+        fail = false
+        vm.retry()
+        runCurrent()
+        assertEquals(1, expenses.list(a.id).subscriptionCount.value)
+        assertEquals("реализационный", vm.state.value.query)
+        assertEquals(listOf(JournalRow.Cost(zero)), vm.state.value.rows)
+        assertEquals(BigInteger.ZERO, vm.state.value.expenses.data!!.totals.totalKopecks)
+    }
+
+    @Test fun noticeSearchRequiresExactCommittedPayloadAndKindEvenForEqualIds() {
+        val saved = OperationOutcome.Saved(a.id, ExpenseInput(item.id, first.id, category.id, item.type,
+            item.amountKopecks, today, "Свежая запись"))
+        val notice = com.example.agroledger.feature.navigation.SaveNotice(Any(), saved)
+        val fresh = row.copy(expense = item.copy(comment = "Свежая запись"))
+        assertNull(notice.searchReason("нет", labels, null))
+        assertNull(notice.searchReason("нет", labels, JournalRow.Collection(harvest)))
+        assertNull(notice.searchReason("нет", labels, JournalRow.Cost(row)))
+        assertNull(notice.searchReason("нет", labels, JournalRow.Cost(fresh.copy(
+            expense = fresh.expense.copy(amountKopecks = 0)))))
+        assertNull(notice.searchReason("  свежАЯ  запись", labels, JournalRow.Cost(fresh)))
+        assertEquals(R.string.journal_outside_search, notice.searchReason("нет", labels, JournalRow.Cost(fresh)))
+        val collection = OperationOutcome.Saved(a.id, HarvestInput(item.id, first.id, Long.MAX_VALUE, today, "А"))
+        val other = com.example.agroledger.feature.navigation.SaveNotice(Any(), collection)
+        assertEquals(R.string.journal_outside_search, other.searchReason("нет", labels, JournalRow.Collection(harvest)))
+        assertNull(other.searchReason("урожай", labels, JournalRow.Collection(harvest)))
+    }
 }

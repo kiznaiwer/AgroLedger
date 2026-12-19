@@ -274,7 +274,7 @@ class CultureJourneyTest {
         type("Сколько собрали?", "0,002")
         tap("Сохранить")
         see("История")
-        find(hasText("0,002 т") and !hasClickAction())
+        find(hasText("Всего урожая: 0,002 т") and hasClickAction())
         find(button("Копка") and hasText("0,002 т"))
         val entry = runBlocking { expenses.observeByCycle(id).first().items.single { it.expense.comment == "Строка 0" } }
         find(list).performScrollToNode(hasText("Строка 0"))

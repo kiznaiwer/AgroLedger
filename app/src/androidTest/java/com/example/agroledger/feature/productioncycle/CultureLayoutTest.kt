@@ -198,7 +198,7 @@ class CultureLayoutTest {
                 val screen = page.value
                 if (screen == null) FormScreen(form, Mode.EDIT, id, { true }) {}
                 else key(screen) {
-                    DetailsScreen(details, id, screen, { true }, {}, {}, {}, {}, {}, {}, {})
+                    DetailsScreen(details, id, screen, { true }, {}, {}, {}, {}, {})
                 }
             }) { _, _ ->
                 compose.runOnIdle { page.value = null }

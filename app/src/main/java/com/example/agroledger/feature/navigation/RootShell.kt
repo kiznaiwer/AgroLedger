@@ -58,13 +58,14 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
 
     fun available() = choosing == null && nav.active(owner) && nav.panel == null && journal.state.value.editing == null
     fun currentSeason() = season != null && overview.state.value.season?.id == season.id
-    fun currentJournal() = available() && currentSeason() &&
-        journal.state.value.season?.id == season?.id && journal.state.value.mode == state.mode
     fun switch(target: Section) {
         if (available()) nav.select(owner, target)
     }
 
-    val filters = if (log) key(owner) { rememberFilterEditor(journal) } else null
+    val filters = if (log) rememberFilterEditor(journal, owner) {
+        nav.active(owner) && nav.panel == null && choosing == null && currentSeason() &&
+            overview.state.value.positions.data != null && journal.state.value.seasonId == season?.id
+    } else null
     BackHandler(enabled = choosing != null) {}
     if (section != Section.Overview) key(owner) {
         BackHandler(enabled = nav.active(owner) && panel == null && choosing == null && state.editing == null) {
@@ -90,18 +91,30 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                 LaunchedEffect(section, season?.id) {
                     if (section == Section.Crops && season != null) {
                         val id = season.id.toString()
-                        if (lastSeason != null && lastSeason != id) list.scrollToItem(0)
+                        if (lastSeason != null && lastSeason != id) {
+                            // A tab restored after a season switch must discard its old anchor at the next measure.
+                            list.requestScrollToItem(0)
+                        }
                         lastSeason = id
                     }
                 }
+                var version by rememberSaveable { mutableLongStateOf(state.scrollVersion) }
+                LaunchedEffect(log, state.scrollVersion) {
+                    if (log && version != state.scrollVersion) {
+                        list.scrollToItem(0)
+                        version = state.scrollVersion
+                    }
+                }
+                // Do not clamp a restored row index against a transient header-only list.
+                val waiting = log && (!sameSeason || !state.ready || summary.positions.data == null)
                 LazyColumn(
                     Modifier.fillMaxWidth().weight(1f),
-                    state = list,
+                    state = if (waiting) rememberLazyListState() else list,
                     contentPadding = PaddingValues(Spacing.screenHorizontal),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.s2),
+                    verticalArrangement = Arrangement.spacedBy(if (log) Spacing.s1 else Spacing.s2),
                 ) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(Spacing.s2)) {
+                    item("context") {
+                        Column(verticalArrangement = Arrangement.spacedBy(if (log) Spacing.s1 else Spacing.s2)) {
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(str(section.title), Modifier.semantics { heading() },
                                     style = MaterialTheme.typography.headlineSmall)
@@ -125,20 +138,18 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                                 }, enabled = summary.positions.data != null && season != null) { Text(str(R.string.add_crop)) }
                             } else {
                                 Button({
-                                    if (available() && operation != null &&
+                                    if (available() && operation != null && (!log || filters?.current(state) == true) &&
                                         operation.valid(overview.state.value, journal.state.value)) {
                                         nav.show(owner, Panel(operation.seasonId, operation.mode))
                                     }
                                 }, Modifier.focusRequester(add), enabled = enabled) { Text(str(R.string.nav_add)) }
                             }
-                            if (log && sameSeason) {
-                                JournalModes(state.mode) { if (currentJournal()) journal.select(it) }
-                            }
+                            if (filters != null && sameSeason) JournalModes(state, filters)
                             if (season != null) {
                                 when {
                                     summary.positions.failed -> Retry(overview::retry)
                                     summary.positions.loading -> CircularProgressIndicator()
-                                    log && state.failed -> Retry(journal::retry)
+                                    log && state.failed -> Retry({ if (nav.active(owner) && journal.state.value === state) journal.retry() })
                                     log && (!sameSeason || state.loading) -> CircularProgressIndicator()
                                     section == Section.Overview -> OverviewTotals(summary)
                                     section == Section.Crops -> key(session) {
@@ -158,7 +169,7 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                                         }
                                     }
                                     state.positions.isEmpty() -> Text(str(R.string.no_positions))
-                                    filters != null -> FlowRow { FilterActions(filters, state) { currentJournal() } }
+                                    filters != null -> JournalTools(filters, state)
                                 }
                                 if (section != Section.Crops && summary.positions.data?.isEmpty() == true) {
                                     Button({
@@ -179,11 +190,11 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
                             }
                         }
                     }
-                    if (log && sameSeason && summary.positions.data != null) {
+                    if (filters != null && sameSeason && summary.positions.data != null) {
                         fun edit(route: NavKey) {
-                            if (currentJournal()) nav.open(owner, route)
+                            if (filters.selection(state)) nav.open(owner, route)
                         }
-                        journalRows(journal, state,
+                        journalRows(filters, state,
                             { edit(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
                             { edit(HarvestRoute(HarvestMode.EDIT, it.toString())) })
                     }
@@ -191,7 +202,7 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
             }
             nav.notice?.takeIf { it.source === owner && panel == null && choosing == null && state.editing == null }
                 ?.let { notice ->
-                    SavedMessage(nav, notice, notice.reason(season?.id, state.takeIf { log }),
+                    SavedMessage(nav, notice, notice.journalReason(season?.id, journal.takeIf { log }, state.takeIf { log }),
                         { available() }, { nav.open(owner, it) })
                 }
             // Keep even the selectable nodes scoped to the current interaction.
@@ -200,8 +211,8 @@ internal fun RootShell(nav: Navigator, overview: OverviewViewModel, journal: Jou
         }
     }
 
-    if (filters != null && sameSeason) {
-        FilterDialog(filters, state) { nav.active(owner) && nav.panel == null && currentSeason() }
+    if (filters != null && sameSeason && summary.positions.data != null) {
+        FilterDialog(filters, state)
     }
     if (panel?.picker == true || choosing != null) {
         // This store exists only for this picker opening. Management has its own Visit.

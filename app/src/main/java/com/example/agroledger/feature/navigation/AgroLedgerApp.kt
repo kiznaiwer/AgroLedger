@@ -153,6 +153,10 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
         }
         is Details, is CulturePage -> {
             requireNotNull(id)
+            if (route is CulturePage && route.page == CultureSection.History) {
+                HistoryDestination(nav, visit, id)
+                return
+            }
             val vm = hiltViewModel<DetailsViewModel>()
             val owner = nav.bind(visit, vm) { if (vm.canNavigate(id)) nav.pop(it) }
             fun navigate(target: NavKey) {
@@ -164,9 +168,7 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
                         { nav.active(owner) }, owner.back, { navigate(CulturePage(id.toString(), it)) },
                         { navigate(Edit(id.toString())) },
                         { navigate(ExpenseRoute(ExpenseMode.CYCLE, id.toString())) },
-                        { navigate(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
-                        { navigate(HarvestRoute(HarvestMode.CYCLE, id.toString())) },
-                        { navigate(HarvestRoute(HarvestMode.EDIT, it.toString())) })
+                        { navigate(HarvestRoute(HarvestMode.CYCLE, id.toString())) })
                 }
                 nav.notice?.takeIf { it.source === visit }?.let { notice ->
                     val summary = nav.overview?.collectAsStateWithLifecycle()?.value
@@ -213,6 +215,29 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
                     else nav.pop(owner, vm)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HistoryDestination(nav: Navigator, visit: Visit, id: UUID) {
+    val vm = hiltViewModel<HistoryViewModel>()
+    LaunchedEffect(vm, id) { vm.load(id) }
+    val owner = nav.bind(visit, vm) { if (vm.state.value.editor == null) nav.pop(it) }
+    val token = owner.interaction
+    fun active() = nav.active(owner) && owner.interaction === token
+    val s by vm.state.collectAsStateWithLifecycle()
+    val filters = rememberFilterEditor(vm, token) { active() }
+    fun open(target: NavKey) {
+        if (active() && vm.state.value.editor == null) nav.open(owner, target)
+    }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
+        HistoryScreen(s, filters, Modifier.weight(1f), { if (active()) owner.back() },
+            { open(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
+            { open(HarvestRoute(HarvestMode.EDIT, it.toString())) })
+        nav.notice?.takeIf { it.source === visit && s.editor == null }?.let { notice ->
+            SavedMessage(nav, notice, notice.journalReason(s.seasonId, vm, s, id),
+                { active() && vm.state.value.editor == null }, { open(it) })
         }
     }
 }

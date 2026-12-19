@@ -6,6 +6,8 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -347,7 +349,8 @@ class ProductionJourneyTest {
 
     private fun fromJournal(amount: String, type: String, note: String) {
         tap("+ Операция")
-        tap("Расход")
+        find(hasText("Расход") and hasClickAction() and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).performClick()
         tap("Позиция: Выберите позицию")
         dialog("Картофель · Без сорта")
         newExpense(amount, type, note)
@@ -419,6 +422,7 @@ class ProductionJourneyTest {
         see("Всего расходов: 12,34 BYN")
         fromJournal("5.1", "Реализационный", "Доставка")
         see("Всего расходов: 17,44 BYN")
+        tap("Всего расходов: 17,44 BYN")
         see("Производственные: 12,34 BYN")
         see("Реализационные: 5,10 BYN")
         tap("Фильтры")
@@ -480,7 +484,7 @@ class ProductionJourneyTest {
         compose.waitUntil(15000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
         tap("Назад")
         see("Всего расходов: 18,44 BYN")
-        history("Ремкомплект").performClick()
+        history("Ремкомплект · Производственный").performClick()
         tap("Позиция: Картофель · Гала")
         dialog("Картофель · Без сорта")
         type("Сумма, BYN", "2")
@@ -673,18 +677,19 @@ class ProductionJourneyTest {
         tap("Позиция: Выберите позицию")
         dialog("Картофель · Без сорта")
         type("Сколько собрали?", "3")
-        tap("Добавить комментарий")
+        see("0,003 т")
+        find(hasText("Добавить комментарий") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
         type("Комментарий (необязательно)", "Выкопали")
         tap("Сохранить")
-        see("Всего урожая: 3 кг")
+        see("Всего урожая: 0,003 т")
         see("Всего расходов: 5,01 BYN")
         history("Семена")
         history("Выкопали").performClick()
         see("Выкопали")
         type("Сколько собрали?", "0,004")
         tap("Сохранить")
-        history("Всего урожая: 4 кг")
-        tap("Урожай")
+        history("Всего урожая: 0,004 т")
+        find(hasText("Урожай") and isSelectable()).performClick()
         find(hasText("Урожай") and isSelected())
         find(hasText("+ Операция") and hasClickAction()).assertIsEnabled()
         compose.onNodeWithText("Всего расходов: 5,01 BYN").assertDoesNotExist()
@@ -698,7 +703,7 @@ class ProductionJourneyTest {
         find(hasText("Удалить сбор") and hasClickAction()).performScrollTo().assertIsDisplayed().performClick()
         dialog("Удалить")
         dialog("Подтвердить")
-        see("Всего урожая: 0 кг")
+        see("Всего урожая: 0 т")
         assertEquals(LocalDate.now(clock), snapshot(id).harvestCompletedOn)
         assertTrue(snapshot(id).harvests.items.isEmpty())
     }

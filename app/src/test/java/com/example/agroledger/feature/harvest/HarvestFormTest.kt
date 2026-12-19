@@ -497,7 +497,7 @@ class HarvestFormTest {
         runCurrent()
         assertEquals(1, writes)
         assertTrue(restored.state.value.finished)
-        assertEquals(OperationOutcome.Saved(id, a.id, first.id, today, OperationOutcome.Kind.Harvest),
+        assertEquals(OperationOutcome.Saved(a.id, HarvestInput(id, first.id, 1L, today)),
             restored.state.value.outcome)
         handle.remove<OperationOutcome>("HarvestOutcome")
         assertEquals(OperationOutcome.Exit, form(handle = restore(handle)).state.value.outcome)
