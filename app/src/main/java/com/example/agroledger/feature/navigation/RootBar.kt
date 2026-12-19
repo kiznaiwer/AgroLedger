@@ -24,12 +24,14 @@ internal val Section.title get() = when (this) {
     Section.Overview -> R.string.nav_overview
     Section.Crops -> R.string.home
     Section.Journal -> R.string.nav_journal
+    Section.Analytics -> R.string.nav_analytics
 }
 
 private val Section.icon get() = when (this) {
     Section.Overview -> R.drawable.nav_overview
     Section.Crops -> R.drawable.nav_crops
     Section.Journal -> R.drawable.nav_journal
+    Section.Analytics -> R.drawable.nav_analytics
 }
 
 @Composable
@@ -42,7 +44,7 @@ internal fun RootBar(current: Section, select: (Section) -> Unit) {
     val cell = with(LocalDensity.current) { widest.toDp() } + Spacing.s2
     Surface(color = colors.surfaceContainer) {
         BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-            val columns = (maxWidth / cell).toInt().coerceIn(1, Section.entries.size)
+            val columns = if (cell * Section.entries.size <= maxWidth) Section.entries.size else 2
             val compact = columns < Section.entries.size
             Column {
                 Section.entries.chunked(columns).forEach { row ->

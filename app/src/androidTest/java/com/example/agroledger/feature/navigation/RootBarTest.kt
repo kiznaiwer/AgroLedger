@@ -41,10 +41,15 @@ class RootBarTest {
                 theme.value = mode
             }
             compose.onNodeWithTag("viewport").assertWidthIsEqualTo(360.dp)
-            compose.onAllNodes(tab).assertCountEquals(3)
-            for (name in listOf("Обзор", "Культуры", "Журнал")) {
+            compose.onAllNodes(tab).assertCountEquals(4)
+            for (name in listOf("Обзор", "Культуры", "Журнал", "Аналитика")) {
                 compose.onNode(tab and hasText(name)).assertIsDisplayed()
                     .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick().assertIsSelected()
+                val target = compose.onNode(tab and hasText(name)).fetchSemanticsNode()
+                val min = with(target.layoutInfo.density) { 48.dp.roundToPx() }
+                val bounds = target.touchBoundsInRoot
+                android.util.Log.i("UXI07", "tab=$name selected=true theme=$mode scale=$factor min=$min bounds=$bounds")
+                assertTrue(bounds.width >= min && bounds.height >= min)
                 compose.onAllNodes(tab and isSelected()).assertCountEquals(1)
                 val layouts = mutableListOf<TextLayoutResult>()
                 val node = compose.onNodeWithText(name, useUnmergedTree = true)

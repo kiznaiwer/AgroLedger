@@ -23,6 +23,7 @@ import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.validation.Byn
 import com.example.agroledger.feature.productioncycle.*
 import com.example.agroledger.feature.season.displayText
+import com.example.agroledger.ui.components.Metric
 import com.example.agroledger.ui.formatting.formatMass
 import com.example.agroledger.ui.theme.Spacing
 import java.util.UUID
@@ -206,33 +207,43 @@ internal fun LazyListScope.journalRows(
         item(entry.key, contentType = "operation") {
             val generation = editor.generation
             key(editor, generation, s.selectionOwner) {
-                val label = str(if (entry is JournalRow.Cost) R.string.edit_expense else R.string.journal_edit_harvest)
-                Column(Modifier.testTag(entry.key).fillMaxWidth().heightIn(min = 56.dp).clickable(onClickLabel = label) {
+                OperationRow(entry) {
                     if (generation === editor.generation && editor.selection(s) && entry in editor.vm.state.value.rows) {
                         when (entry) {
                             is JournalRow.Cost -> edit(entry.row.expense.id)
                             is JournalRow.Collection -> editHarvest(entry.row.harvest.id)
                         }
                     }
-                }) {
-                    when (entry) {
-                        is JournalRow.Cost -> with(entry.row) {
-                            RowTitle(str(R.string.journal_expense), money(expense.amountKopecks.toBigInteger()))
-                            Text(positionName(cropName, varietyName), style = MaterialTheme.typography.bodyMedium)
-                            Text(str(R.string.journal_pair, categoryName, expense.type.label()),
-                                style = MaterialTheme.typography.bodyMedium)
-                            Preview(expense.comment)
-                        }
-                        is JournalRow.Collection -> with(entry.row) {
-                            RowTitle(str(R.string.journal_harvest), formatMass(harvest.weightGrams))
-                            Text(positionName(cropName, varietyName), style = MaterialTheme.typography.bodyMedium)
-                            Preview(harvest.comment)
-                        }
-                    }
-                    HorizontalDivider()
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun OperationRow(entry: JournalRow, showDate: Boolean = false, open: () -> Unit) {
+    @Composable fun title(kind: String, value: String) {
+        if (showDate && value.length > 14) Metric(kind, value) else RowTitle(kind, value)
+    }
+    val label = str(if (entry is JournalRow.Cost) R.string.edit_expense else R.string.journal_edit_harvest)
+    Column(Modifier.testTag(entry.key).fillMaxWidth().heightIn(min = 56.dp)
+        .clickable(onClickLabel = label, onClick = open)) {
+        if (showDate) Text(entry.date.displayText(), style = MaterialTheme.typography.labelLarge)
+        when (entry) {
+            is JournalRow.Cost -> with(entry.row) {
+                title(str(R.string.journal_expense), money(expense.amountKopecks.toBigInteger()))
+                Text(positionName(cropName, varietyName), style = MaterialTheme.typography.bodyMedium)
+                Text(str(R.string.journal_pair, categoryName, expense.type.label()),
+                    style = MaterialTheme.typography.bodyMedium)
+                Preview(expense.comment)
+            }
+            is JournalRow.Collection -> with(entry.row) {
+                title(str(R.string.journal_harvest), formatMass(harvest.weightGrams))
+                Text(positionName(cropName, varietyName), style = MaterialTheme.typography.bodyMedium)
+                Preview(harvest.comment)
+            }
+        }
+        HorizontalDivider()
     }
 }
 

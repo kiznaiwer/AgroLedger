@@ -30,7 +30,7 @@ sealed class JournalRow(val date: LocalDate, val createdAt: Instant, val key: St
     )
 }
 
-private val chronology = compareByDescending<JournalRow> { it.date }
+internal val chronology = compareByDescending<JournalRow> { it.date }
     .thenByDescending { it.createdAt }
     .thenBy { it.key } // Type first, then canonical UUID even when the IDs coincide.
 

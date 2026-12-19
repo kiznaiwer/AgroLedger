@@ -25,6 +25,7 @@ import com.example.agroledger.data.local.catalogCallback
 import com.example.agroledger.data.repository.*
 import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.repository.*
+import com.example.agroledger.feature.analytics.AnalyticsViewModel
 import com.example.agroledger.feature.navigation.*
 import com.example.agroledger.feature.productioncycle.OverviewViewModel
 import com.example.agroledger.feature.productioncycle.money
@@ -54,12 +55,13 @@ class JournalLayoutTest {
     private lateinit var readInsets: () -> List<Int>
 
     private fun fixture(
-        large: Boolean, focus: State<Boolean>? = null, collision: Boolean = false,
-        verify: (JournalViewModel) -> Unit,
+        large: Boolean, focus: State<Boolean>? = null, collision: Boolean = false, home: Boolean = false,
+        names: Boolean = false, verify: (JournalViewModel) -> Unit,
     ) {
         val db = Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,
             AgroLedgerDatabase::class.java).addCallback(catalogCallback).build()
-        val clock = Clock.systemUTC()
+        val clock = if (home) Clock.fixed(Instant.parse("2028-12-01T10:00:00Z"), java.time.ZoneOffset.UTC)
+            else Clock.systemUTC()
         val seasons = SeasonRepositoryImpl(db)
         val cycles = ProductionCycleRepositoryImpl(db) { clock }
         val store = object : SelectedSeasonStore {
@@ -72,6 +74,17 @@ class JournalLayoutTest {
             val varieties = VarietyRepositoryImpl(db)
             val variety = varieties.observeVarieties(id).first().single { it.name == "Гала" }.id
             assertTrue(cycles.create(cycle, season, id, variety, 1500) is ProductionResult.Success)
+            if (home) {
+                val carrot = CropRepositoryImpl(db).observeCrops().first().single { it.name == "Морковь" }.id
+                assertTrue(cycles.create(UUID.randomUUID(), season, carrot, null, 800) is ProductionResult.Success)
+            }
+            if (names) {
+                val special = UUID.randomUUID()
+                assertTrue(CropRepositoryImpl(db).create(special, "Все культуры") is ProductionResult.Success)
+                for (title in listOf("Без сорта", "Все сорта")) {
+                    assertTrue(varieties.create(UUID.randomUUID(), special, title) is ProductionResult.Success)
+                }
+            }
             id to variety
         }
         val stamp = Instant.EPOCH
@@ -101,11 +114,14 @@ class JournalLayoutTest {
             override fun observeBySeason(seasonId: UUID) = flowOf(harvests)
         }
         val overview = OverviewViewModel(seasons, store, cycles, expenses, mass)
+        val analytics = AnalyticsViewModel(seasons, store, CropRepositoryImpl(db), VarietyRepositoryImpl(db),
+            cycles, expenses, mass, SavedStateHandle())
         val journal = JournalViewModel(seasons, store, cycles, ExpenseCategoryRepositoryImpl(db),
             expenses, mass, SavedStateHandle())
         try {
             compose.waitUntil(15000) {
-                overview.state.value.positions.data?.size == 1 && journal.state.value.rows.size == (if (collision) 4 + count else count * 2)
+                overview.state.value.positions.data?.size == (if (home) 2 else 1) &&
+                    (!home || overview.state.value.latest?.size == 3) && journal.state.value.rows.size == (if (collision) 4 + count else count * 2)
             }
             compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
             compose.setContent {
@@ -124,8 +140,8 @@ class JournalLayoutTest {
                         val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
                         Box(Modifier.width(width.dp).height(760.dp).testTag("viewport")) {
                             key(config.value) {
-                                RootShell(remember { Navigator(mutableStateListOf(Home), Section.Journal) },
-                                    overview, journal)
+                                RootShell(remember { Navigator(mutableStateListOf(Home), if (home) Section.Overview else Section.Journal) },
+                                    overview, journal) { analytics }
                             }
                         }
                         SideEffect {
@@ -140,6 +156,7 @@ class JournalLayoutTest {
             }
             verify(journal)
         } finally {
+            analytics.viewModelScope.cancel()
             overview.viewModelScope.cancel()
             journal.viewModelScope.cancel()
             db.close()
@@ -151,6 +168,135 @@ class JournalLayoutTest {
         val min = with(it.layoutInfo.density) { 48.dp.roundToPx() }
         Log.i("UXI06", "touchNode=${it.id} bounds=$bounds min=$min matcher=${matcher.description}")
         assertTrue("$matcher $bounds min=$min", bounds.width >= min && bounds.height >= min)
+    }
+
+    @Test fun analyticsNamesWrapAndStayReachableAt320dpDoubleScale() = fixture(false, names = true) {
+        val crop = "Культура из справочника «Все культуры»"
+        val variety = "Сорт из справочника «Без сорта»"
+        val all = "Сорт из справочника «Все сорта»"
+        fun verify(text: String, click: Boolean = true, wrap: Boolean = false) {
+            val match = if (click) hasText(text) and hasClickAction() else hasText(text)
+            compose.waitUntil(15000) { compose.onAllNodes(match).fetchSemanticsNodes().size == 1 }
+            val action = compose.onNode(match).performScrollTo().assertIsDisplayed()
+            val node = action.fetchSemanticsNode()
+            val density = node.layoutInfo.density
+            val bounds = node.touchBoundsInRoot
+            val min = with(density) { 48.dp.roundToPx() }
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            val label = compose.onNodeWithText(text, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }.fetchSemanticsNode()
+            val layout = layouts.single()
+            Log.i("UXRV01", "dark=${config.value.first} text=$text touch=$bounds min=$min " +
+                "density=$density lines=${layout.lineCount} visible=${label.boundsInWindow} size=${label.size}")
+            assertEquals(2f, layout.layoutInput.density.fontScale, 0.001f)
+            assertTrue(label.size.width <= with(density) { 320.dp.roundToPx() })
+            if (click) assertTrue(bounds.width >= min && bounds.height >= min)
+            if (wrap) assertTrue(layout.lineCount > 1)
+            assertFalse(layout.hasVisualOverflow)
+            assertEquals(text.length, layout.getLineEnd(layout.lineCount - 1))
+            for (line in 0 until layout.lineCount) assertFalse(layout.isLineEllipsized(line))
+            assertTrue(label.boundsInWindow.width + 1 >= label.size.width)
+            assertTrue(label.boundsInWindow.height + 1 >= label.size.height)
+        }
+        fun press(text: String) = compose.onNode(hasText(text) and hasClickAction())
+            .performScrollTo().performClick()
+        for (dark in listOf(false, true)) {
+            compose.runOnIdle { config.value = Triple(dark, 320, 2f) }
+            compose.onNodeWithTag("viewport").assertWidthIsEqualTo(320.dp)
+            compose.onNodeWithText("Аналитика").performClick()
+            val settings = "Параметры отчёта"
+            compose.waitUntil(15000) { compose.onAllNodesWithText(settings).fetchSemanticsNodes().isNotEmpty() }
+            press(settings)
+            press("Культура: Все культуры")
+            verify("Все культуры")
+            verify(crop, wrap = true)
+            press(crop)
+            verify(crop, wrap = true)
+            verify("Сорт: Все сорта")
+            press("Сорт: Все сорта")
+            verify("Без сорта")
+            verify("Все сорта")
+            verify(all, wrap = true)
+            verify(variety, wrap = true)
+            press(variety)
+            verify(variety, wrap = true)
+            press("Применить")
+            verify("$crop · $variety", click = false, wrap = true)
+            press(settings)
+            press(crop)
+            press("Все культуры")
+            press("Применить")
+            verify("Все культуры · Все сорта", click = false)
+        }
+    }
+
+    @Test fun overviewD05InitialFullOperationWithInsetsAndFourTabs() = fixture(false, home = true) { vm ->
+        for (dark in listOf(false, true)) {
+            compose.runOnIdle { config.value = Triple(dark, 360, 1f) }
+            val viewport = compose.onNodeWithTag("viewport").assertWidthIsEqualTo(360.dp)
+                .assertHeightIsEqualTo(760.dp).fetchSemanticsNode()
+            val density = viewport.layoutInfo.density
+            val feed = compose.onNode(list).fetchSemanticsNode()
+            val view = feed.boundsInWindow
+            val bar = touch(hasText("Обзор") and isSelected()).boundsInWindow
+            val insets = compose.runOnIdle { readInsets() }
+            val offset = compose.runOnIdle { feed.config[SemanticsProperties.VerticalScrollAxisRange].value() }
+            assertEquals(1f, density.fontScale, 0f)
+            assertEquals(0f, offset, 0f)
+            assertTrue(insets[1] > 0 && insets[3] > 0)
+            assertTrue(view.top >= viewport.boundsInWindow.top + insets[1] - 1)
+            assertTrue(bar.bottom <= viewport.boundsInWindow.bottom - insets[3] + 1)
+            assertTrue(view.bottom <= bar.top + 1)
+            val rows = vm.state.value.rows
+            assertEquals(10, rows.size)
+            compose.onNodeWithText("Позиции: 2").assertIsDisplayed()
+            compose.onNodeWithText("0,23 га").assertIsDisplayed()
+            compose.onNodeWithText("1,75 т").assertIsDisplayed()
+            val first = touch(hasTestTag(rows.first().key) and hasText("Первый сбор") and hasText("0,35 т"))
+            val shown = first.boundsInWindow
+            val top = first.positionInWindow
+            Log.i("UXI07", "F02 dark=$dark density=$density box=${viewport.boundsInWindow} safeLTRB=$insets " +
+                "view=$view tab=$bar offset=$offset first=$top size=${first.size} visible=$shown")
+            assertTrue(shown.top >= view.top && shown.bottom <= view.bottom + 1)
+            assertTrue(shown.height + 1 >= first.size.height && shown.width + 1 >= first.size.width)
+            compose.onNode(list).performScrollToNode(hasText("Весь журнал"))
+            touch(hasText("Весь журнал"))
+            touch(hasTestTag(rows[2].key))
+            compose.onNodeWithTag(rows[3].key).assertDoesNotExist()
+        }
+    }
+
+    @Test fun overviewFullPrecisionAtLargeFontsAndNarrowWidth() = fixture(true, home = true) { vm ->
+        val total = Long.MAX_VALUE.toBigInteger() * 150.toBigInteger()
+        for ((width, scale) in listOf(360 to 1.5f, 360 to 2f, 320 to 2f)) {
+            compose.runOnIdle { config.value = Triple(true, width, scale) }
+            val feed = compose.onNode(list)
+            for (value in listOf(money(total), formatMass(total))) {
+                val match = hasContentDescription(value) or hasText(value)
+                val target = compose.onAllNodes(match)[0].performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+                Log.i("UXI07", "large $width $scale $value ${target.boundsInWindow}")
+            }
+            feed.performScrollToNode(hasTestTag(vm.state.value.rows.first().key))
+            compose.onNodeWithTag(vm.state.value.rows.first().key).assertIsDisplayed()
+            feed.performScrollToNode(hasText("Весь журнал"))
+            touch(hasText("Весь журнал"))
+            compose.onNodeWithText("Аналитика").performClick()
+            fun reportValue(value: String) {
+                val match = hasContentDescription(value) or hasText(value)
+                compose.waitUntil(15000) { compose.onAllNodes(match).fetchSemanticsNodes().isNotEmpty() }
+                val node = compose.onAllNodes(match)[0].performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+                val tab = touch(hasText("Культуры")).boundsInWindow
+                val rect = node.boundsInWindow
+                Log.i("UXI07", "report $width $scale $value $rect tab=$tab")
+                assertTrue(rect.height + 1 >= node.size.height && rect.bottom <= tab.top + 1)
+            }
+            reportValue(money(total))
+            compose.onNodeWithText("Производство").performScrollTo().performClick()
+            reportValue(formatMass(total))
+            compose.onNodeWithText("0,23 га").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Финансы").performScrollTo().performClick()
+            reportValue(money(total))
+        }
     }
 
     @Test fun d05BothThemesMeasureCompleteInitialRowsInsideRootShell() = fixture(false) { vm ->

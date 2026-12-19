@@ -1,0 +1,22 @@
+<resources>
+    <string name="nav_analytics">Аналитика</string>
+    <string name="report_settings">Параметры отчёта</string>
+    <string name="report_choose">Выберите сезон или все сезоны. Рабочий сезон не изменится.</string>
+    <string name="report_season">Сезон</string>
+    <string name="report_all">Все сезоны</string>
+    <string name="report_all_crops">Все культуры</string>
+    <string name="report_all_varieties">Все сорта</string>
+    <string name="report_named">%1$s из справочника «%2$s»</string>
+    <string name="report_cycle">За весь цикл</string>
+    <string name="report_production">Производство</string>
+    <string name="report_costs">Всего расходов</string>
+    <string name="report_area">Площадь посадок</string>
+    <string name="report_area_hint">Период ограничивает только операции. Площадь включает все выбранные посадки за сезон или сезоны, даже без сборов. Один участок может учитываться несколько раз.</string>
+    <string name="report_missing">Выбранный сезон, культура или сорт больше недоступны. Проверьте параметры отчёта.</string>
+    <string name="report_conflict">Данные обновляются. Итог появится после согласования записей.</string>
+    <string name="report_no_cycles">Нет посадок в выборке</string>
+    <string name="overview_costs">Расходы сезона</string>
+    <string name="overview_recent">Последние операции</string>
+    <string name="overview_journal">Весь журнал</string>
+    <string name="overview_error">Последние операции недоступны</string>
+</resources>

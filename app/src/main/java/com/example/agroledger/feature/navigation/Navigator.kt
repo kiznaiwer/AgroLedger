@@ -11,10 +11,14 @@ import androidx.navigation3.runtime.NavKey
 import com.example.agroledger.feature.expense.JournalMode
 import java.util.UUID
 
-internal enum class Section { Overview, Crops, Journal }
+internal enum class Section { Overview, Crops, Journal, Analytics }
 
 // Identities, including a new identity for A -> B -> A, belong to this composition only.
-internal class RootOwner(val section: Section)
+internal class RootOwner(val section: Section) {
+    var interaction by mutableStateOf(Any())
+        private set
+    fun renew() { interaction = Any() }
+}
 internal class Panel(val seasonId: UUID? = null, val mode: JournalMode? = null, val picker: Boolean = false)
 internal class EntryOwner(val visit: Visit, val model: ViewModel?, onBack: (EntryOwner) -> Unit) {
     var interaction by mutableStateOf(Any())
@@ -68,12 +72,14 @@ internal class Navigator(
     fun show(owner: RootOwner, next: Panel) {
         if (active(owner) && panel == null) {
             notice = null
+            owner.renew()
             panel = next
         }
     }
 
     fun dismiss(owner: RootOwner, current: Panel): Boolean {
         if (!active(owner) || panel !== current) return false
+        owner.renew()
         panel = null
         return true
     }

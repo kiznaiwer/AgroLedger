@@ -6,6 +6,8 @@ import com.example.agroledger.R
 import com.example.agroledger.domain.model.*
 import com.example.agroledger.domain.repository.*
 import com.example.agroledger.domain.validation.*
+import com.example.agroledger.feature.expense.JournalRow
+import com.example.agroledger.feature.expense.chronology
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
 import javax.inject.Inject
@@ -41,13 +43,24 @@ internal fun ProductionCycleDetails.matchesCulture(query: String): Boolean {
         varietyName?.let { CatalogName.parse(it)?.key?.contains(key) } == true
 }
 
+internal fun recent(expenses: ExpenseList, harvests: HarvestList): List<JournalRow> =
+    (expenses.items.map(JournalRow::Cost) + harvests.items.map(JournalRow::Collection))
+        .sortedWith(chronology).take(3)
+
+private fun <T, R> Read<T>.convert(transform: (T) -> R) = Read(data?.let(transform), loading, failed)
+
 data class Overview(
     val seasons: Read<List<Season>> = Read(),
     val selection: Read<UUID?> = Read(),
     val positions: Read<List<ProductionCycleDetails>> = Read(),
     val grams: Read<Map<UUID, BigInteger>> = Read(),
     val costs: Read<Map<UUID, BigInteger>> = Read(),
+    val expenses: Read<ExpenseList> = Read(),
+    val harvests: Read<HarvestList> = Read(),
 ) {
+    internal val latest = expenses.data?.let { costs ->
+        harvests.data?.let { recent(costs, it) }
+    }
     val season = seasons.data?.find { it.id == selection.data }
     val total = positions.data.orEmpty().fold(BigInteger.ZERO) { sum, row ->
         sum + BigInteger.valueOf(row.cycle.areaSquareMeters)
@@ -76,12 +89,15 @@ class OverviewViewModel @Inject constructor(
             else combine(
                 read { cycles.observeDetails(season.id) },
                 reloadCosts.flatMapLatest {
-                    read { expenses.observeBySeason(season.id).map { it.costsByCycle() } }
+                    read { expenses.observeBySeason(season.id) }
                 },
                 reloadGrams.flatMapLatest {
-                    read { harvests.observeBySeason(season.id).map { it.gramsByCycle() } }
+                    read { harvests.observeBySeason(season.id) }
                 },
-            ) { rows, costs, grams -> current.copy(positions = rows, costs = costs, grams = grams) }
+            ) { rows, costs, grams -> current.copy(
+                positions = rows, expenses = costs, harvests = grams,
+                costs = costs.convert { it.costsByCycle() }, grams = grams.convert { it.gramsByCycle() },
+            ) }
         }
     }.buffer(0).stateIn(viewModelScope, SharingStarted.Eagerly, Overview())
 

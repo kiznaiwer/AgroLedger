@@ -153,6 +153,299 @@ class RootJourneyTest {
     private fun capture(button: SemanticsMatcher) =
         requireNotNull(find(button).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
 
+    private val winter = UUID.randomUUID()
+    private val sameCrop = UUID.randomUUID()
+    private val sameNone = UUID.randomUUID()
+    private val sameAll = UUID.randomUUID()
+
+    private fun seedReportNames() = runBlocking {
+        val today = LocalDate.now(clock)
+        val day = today.minusDays(1)
+        seasons.create(winter, "Участок", day.minusDays(7), null, null)
+        val potato = crops.observeCrops().first().single { it.name == "Картофель" }.id
+        val category = categories.observeCategories().first().first().id
+        assertTrue(crops.create(sameCrop, "Все культуры") is ProductionResult.Success)
+        assertTrue(varieties.create(sameNone, potato, "Без сорта") is ProductionResult.Success)
+        assertTrue(varieties.create(sameAll, potato, "Все сорта") is ProductionResult.Success)
+        suspend fun position(crop: UUID, variety: UUID?, units: Long) {
+            val id = UUID.randomUUID()
+            assertTrue(cycles.create(id, winter, crop, variety, units * 100) is ProductionResult.Success)
+            val cost = ExpenseInput(UUID.randomUUID(), id, category, ExpenseType.PRODUCTION, units * 100, day, null)
+            assertTrue(expenses.create(cost) is ExpenseResult.Success)
+            val mass = HarvestInput(UUID.randomUUID(), id, units * 100000, day, null)
+            assertTrue(harvests.create(mass) is HarvestResult.Success)
+        }
+        position(potato, null, 1)
+        position(potato, sameNone, 2)
+        position(potato, sameAll, 4)
+        position(sameCrop, null, 8)
+        selection.value = winter
+    }
+
+    private fun reportTotals(scope: String, rubles: Int, tonnes: String, hectares: String) {
+        see(scope)
+        val amount = "$rubles,00 BYN"
+        // All expenses are production expenses. Both the total and its component must match.
+        compose.waitUntil(15000) { compose.onAllNodesWithText(amount).fetchSemanticsNodes().size == 2 }
+        tap("Производство")
+        see("$tonnes т")
+        see("$hectares га")
+        see(scope)
+        android.util.Log.i("UXRV01", "scope=$scope | $amount | $tonnes т | $hectares га")
+        tap("Финансы")
+        compose.waitUntil(15000) { compose.onAllNodesWithText(amount).fetchSemanticsNodes().size == 2 }
+    }
+
+    @Test fun analyticsDistinguishesCatalogNamesFromServiceChoices() {
+        seedReportNames()
+        see("Позиции: 4")
+        tap("Аналитика")
+        val settings = "Параметры отчёта"
+        val potato = "Культура из справочника «Картофель»"
+        val namedCrop = "Культура из справочника «Все культуры»"
+        val namedNone = "Сорт из справочника «Без сорта»"
+        val namedAll = "Сорт из справочника «Все сорта»"
+        fun choose(field: String, option: String, expected: String) {
+            dialog(field)
+            dialog(option)
+            find(dialogAction(expected))
+        }
+        reportTotals("Все культуры · Все сорта", 15, "1,5", "0,15")
+        tap(settings)
+        choose("Культура: Все культуры", potato, potato)
+        dialog("Применить")
+        reportTotals("$potato · Все сорта", 7, "0,7", "0,07")
+        tap(settings)
+        choose("Сорт: Все сорта", "Без сорта", "Сорт: Без сорта")
+        dialog("Применить")
+        reportTotals("$potato · Без сорта", 1, "0,1", "0,01")
+        tap(settings)
+        choose("Сорт: Без сорта", namedNone, namedNone)
+        dialog("Отмена")
+        reportTotals("$potato · Без сорта", 1, "0,1", "0,01")
+        tap(settings)
+        choose("Сорт: Без сорта", namedNone, namedNone)
+        dialog("Применить")
+        reportTotals("$potato · $namedNone", 2, "0,2", "0,02")
+        runBlocking { assertTrue(varieties.update(sameNone, "Янтарь") is ProductionResult.Success) }
+        see("$potato · Сорт из справочника «Янтарь»")
+        runBlocking { assertTrue(varieties.update(sameNone, "Без сорта") is ProductionResult.Success) }
+        compose.activityRule.scenario.recreate()
+        selected("Аналитика")
+        reportTotals("$potato · $namedNone", 2, "0,2", "0,02")
+        tap(settings)
+        choose(namedNone, namedAll, namedAll)
+        dialog("Применить")
+        reportTotals("$potato · $namedAll", 4, "0,4", "0,04")
+        tap(settings)
+        choose(namedAll, "Все сорта", "Сорт: Все сорта")
+        dialog("Применить")
+        reportTotals("$potato · Все сорта", 7, "0,7", "0,07")
+        tap(settings)
+        choose(potato, namedCrop, namedCrop)
+        dialog("Применить")
+        reportTotals("$namedCrop · Все сорта", 8, "0,8", "0,08")
+        runBlocking { assertTrue(crops.update(sameCrop, "Летняя") is ProductionResult.Success) }
+        see("Культура из справочника «Летняя» · Все сорта")
+        runBlocking { assertTrue(crops.update(sameCrop, "Все культуры") is ProductionResult.Success) }
+        see("$namedCrop · Все сорта")
+        tap("Журнал")
+        find(hasText(searchField) and hasSetTextAction()).performTextReplacement("Несуществующая запись")
+        find(hasText(searchField) and hasText("Несуществующая запись") and hasSetTextAction())
+        tap("Аналитика")
+        reportTotals("$namedCrop · Все сорта", 8, "0,8", "0,08")
+        tap(settings)
+        choose(namedCrop, "Все культуры", "Культура: Все культуры")
+        dialog("Применить")
+        reportTotals("Все культуры · Все сорта", 15, "1,5", "0,15")
+        assertEquals(winter, selection.value)
+        tap("Журнал")
+        find(hasText(searchField) and hasText("Несуществующая запись") and hasSetTextAction())
+    }
+
+    @Test fun analyticsExplicitAllSeasonsDraftFocusRecreationAndIndependentWorkSeason() {
+        val one = seed(costs = 1)
+        val two = seed("Теплица", costs = 2)
+        see("Сезон не выбран")
+        tap("Аналитика")
+        selected("Аналитика")
+        compose.onNode(action).assertDoesNotExist()
+        see("Выберите сезон или все сезоны. Рабочий сезон не изменится.")
+        val settings = "Параметры отчёта"
+        val stale = capture(button(settings))
+        val keys = InstrumentationRegistry.getInstrumentation()
+        keys.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        tap(settings)
+        find(dialogAction("Отмена") and isFocused())
+        keys.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        find(isFocused() and hasAnyAncestor(isDialog()))
+        keys.sendKeySync(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+        keys.sendKeySync(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB, 0, KeyEvent.META_SHIFT_ON))
+        find(isFocused() and hasAnyAncestor(isDialog()))
+        dialog("Сезон: Выбрать сезон")
+        dialog("Все сезоны")
+        find(dialogAction("Сезон: Все сезоны") and isFocused())
+        val oldApply = capture(dialogAction("Применить"))
+        Espresso.pressBack()
+        find(button(settings) and isFocused())
+        compose.runOnIdle { stale() }
+        compose.onNode(isDialog()).assertDoesNotExist()
+        tap(settings)
+        compose.runOnIdle { oldApply() }
+        find(dialogAction("Применить")).assertIsNotEnabled()
+        dialog("Сезон: Выбрать сезон")
+        dialog("Все сезоны")
+        dialog("Культура: Все культуры")
+        dialog("Культура из справочника «Картофель»")
+        dialog("Сорт: Все сорта")
+        dialog("Без сорта")
+        dialog("Применить")
+        see("5,00 BYN")
+        find(hasText("Финансы") and isSelected())
+        assertNull(selection.value)
+        tap("Производство")
+        see("0,02 га")
+        selection.value = one
+        compose.activityRule.scenario.recreate()
+        selected("Аналитика")
+        find(hasText("Производство") and isSelected())
+        see("Все сезоны")
+        see("0,02 га")
+        Espresso.pressBack()
+        selected("Обзор")
+        see("Поле · Активный")
+        selection.value = two
+        see("Теплица · Активный")
+        tap("Аналитика")
+        see("0,02 га")
+        tap("Финансы")
+        see("5,00 BYN")
+        assertEquals(two, selection.value)
+    }
+
+    @Test fun analyticsFirstEntryRetryModeIndependenceRotationAndStaleOwners() {
+        val first = seed(costs = 1)
+        val second = seed("Осень", costs = 2)
+        selection.value = first
+        see("Позиции: 1")
+        selection.value = second
+        see("Осень · Активный")
+        failJournal = true
+        tap("Аналитика")
+        see("Не удалось загрузить данные")
+        val retry = capture(button("Повторить"))
+        tap("Производство")
+        see("0,01 га")
+        failJournal = false
+        tap("Финансы")
+        see("3,00 BYN")
+        val settings = capture(button("Параметры отчёта"))
+        tap("Обзор")
+        selection.value = first
+        see("Поле · Активный")
+        tap("Аналитика")
+        see("3,00 BYN")
+        compose.runOnIdle { retry(); settings() }
+        compose.onNode(isDialog()).assertDoesNotExist()
+        see("Осень · Активный")
+        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        compose.waitUntil(15000) { compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE }
+        try {
+            find(hasText("3,00 BYN")).performScrollTo().assertIsDisplayed()
+            selected("Аналитика")
+            tap("Параметры отчёта")
+            dialog("Сбросить фильтры")
+            dialog("Отмена")
+            see("3,00 BYN")
+        } finally {
+            compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        }
+        // Do not let Compose wait for a frame from the detached landscape decor.
+        compose.waitUntil(15000) {
+            compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT &&
+                compose.activity.window.decorView.hasWindowFocus()
+        }
+        failJournal = true
+        tap("Обзор")
+        tap("Аналитика")
+        see("Не удалось загрузить данные")
+        failJournal = false
+        tap("Повторить")
+        see("3,00 BYN")
+    }
+
+    @Test fun overviewMixedRecentEditSaveF05DeleteAndReturnToFilteredJournal() {
+        val id = seed(costs = 1)
+        val cost = runBlocking { expenses.observeBySeason(id).first().items.first().expense }
+        runBlocking {
+            assertTrue(harvests.create(HarvestInput(cost.id, cost.cycleId, 1200, cost.date, "Копка")) is HarvestResult.Success)
+        }
+        selection.value = id
+        see("Позиции: 1")
+        tap("Журнал")
+        type(searchField, "Строка 0")
+        see("Всего расходов: 1,00 BYN")
+        tap("Обзор")
+        val harvest = hasTestTag("harvest:${cost.id}")
+        val expense = hasTestTag("expense:${cost.id}")
+        find(list).performScrollToNode(harvest)
+        val beforeSheet = capture(harvest)
+        find(action).performScrollTo().performClick()
+        tap("Отмена")
+        compose.runOnIdle { beforeSheet() }
+        selected("Обзор")
+        find(list).performScrollToNode(harvest)
+        val old = capture(harvest)
+        find(harvest).performClick()
+        compose.onAllNodes(tab).assertCountEquals(0)
+        see("Редактирование сбора")
+        type("Сколько собрали?", "0,002")
+        tap("Сохранить")
+        selected("Обзор")
+        compose.runOnIdle { old() }
+        selected("Обзор")
+        tap("Открыть запись")
+        see("Редактирование сбора")
+        see("0,002")
+        tap("Назад")
+        selected("Обзор")
+        find(list).performScrollToNode(expense)
+        find(expense).performClick()
+        see("Редактирование расхода")
+        find(button("Удалить расход")).performScrollTo().performClick()
+        dialog("Отмена")
+        find(button("Удалить расход")).performScrollTo().performClick()
+        dialog("Удалить")
+        selected("Обзор")
+        runBlocking {
+            assertNull(expenses.observeById(cost.id).first())
+            assertEquals(2000L, harvests.observeById(cost.id).first()!!.weightGrams)
+        }
+        find(list).performScrollToNode(hasText("Весь журнал"))
+        tap("Весь журнал")
+        selected("Журнал")
+        find(hasText(searchField) and hasText("Строка 0") and hasSetTextAction())
+        assertEquals(id, selection.value)
+    }
+
+    @Test fun overviewWithholdsMixedRowsUntilExpenseRetryWithoutLosingHarvest() {
+        val id = seed(costs = 1)
+        val cost = runBlocking { expenses.observeBySeason(id).first().items.first().expense }
+        runBlocking {
+            assertTrue(harvests.create(HarvestInput(cost.id, cost.cycleId, 70000, cost.date, "Копка")) is HarvestResult.Success)
+        }
+        failJournal = true
+        selection.value = id
+        see("Последние операции недоступны")
+        see("0,07 т")
+        compose.onNodeWithTag("harvest:${cost.id}").assertDoesNotExist()
+        failJournal = false
+        tap("Повторить")
+        find(list).performScrollToNode(hasTestTag("harvest:${cost.id}"))
+        see("Копка")
+        find(list).performScrollToNode(hasTestTag("expense:${cost.id}"))
+    }
+
     @Test fun noAutomaticSelectionAndStaleRootAndSheetClicksCannotOpenForms() {
         see("Сезонов пока нет")
         find(action).assertIsNotEnabled()
