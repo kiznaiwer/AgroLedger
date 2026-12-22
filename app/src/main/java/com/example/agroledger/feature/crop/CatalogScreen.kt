@@ -3,6 +3,10 @@ package com.example.agroledger.feature.crop
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.agroledger.ui.theme.Spacing
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalWindowInfo
 import kotlinx.coroutines.flow.first
@@ -82,6 +86,60 @@ internal fun Search(query: String, modifier: Modifier = Modifier, label: Int = R
         label = { Text(str(label)) })
 }
 
+// The text belongs to the screen. Permission to edit it belongs only to this mounted field.
+@Composable
+internal fun ListSearch(
+    query: String,
+    change: (String) -> Unit,
+    label: Int = R.string.search,
+    count: Int? = null,
+    active: () -> Boolean,
+) {
+    var generation by remember { mutableStateOf(Any()) }
+    var revision by remember { mutableStateOf(Any()) }
+    var restore by remember { mutableStateOf<Any?>(null) }
+    val session = generation
+    val current by rememberUpdatedState(active)
+    key(session) {
+        val focus = remember { FocusRequester() }
+        var focused by remember { mutableStateOf(false) }
+        var attached by remember { mutableStateOf(true) }
+        DisposableEffect(Unit) { onDispose { attached = false } }
+        fun live() = attached && session === generation && current()
+
+        Search(query, Modifier.focusRequester(focus).onFocusChanged { focused = it.isFocused }, label) {
+            if (live()) {
+                // Invalidate only the old clear action, keeping the input connection across keystrokes.
+                revision = Any()
+                change(it)
+            }
+        }
+        @Composable fun clearButton() {
+            val edit = revision
+            if (query.isNotEmpty()) key(edit) {
+                TextButton({
+                    if (live() && revision === edit) {
+                        generation = Any()
+                        restore = generation.takeIf { focused }
+                        change("")
+                    }
+                }) { Text(str(R.string.clear_query)) }
+            }
+        }
+        if (count == null) clearButton() else {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s2)) {
+                Text(str(R.string.cultures_count, count))
+                clearButton()
+            }
+        }
+        val window = LocalWindowInfo.current
+        if (restore === session) LaunchedEffect(session) {
+            restore = null
+            if (live() && window.isWindowFocused) focus.requestFocus()
+        }
+    }
+}
+
 internal fun List<Pair<UUID, String>>.matching(query: String): List<Pair<UUID, String>> {
     val key = CatalogName.parse(query)?.key ?: return this
     return filter { CatalogName.parse(it.second)?.key?.contains(key) == true }
@@ -93,18 +151,24 @@ internal fun DirectoryList(
     add: () -> Unit, rename: (UUID, String) -> Unit, varieties: ((UUID) -> Unit)? = null,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var page by remember(back, addLabel, lifecycle) { mutableStateOf(Any()) }
+    val visit = page
     val rows = remember(data, query) { data.matching(query) }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
-            TextButton(back) { Text(str(R.string.back)) }
+            TextButton({ page = Any(); back() }) { Text(str(R.string.back)) }
             LazyColumn(contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(title, style = MaterialTheme.typography.titleLarge)
                         Text(str(R.string.directory_scope), style = MaterialTheme.typography.bodyMedium)
-                        Search(query) { query = it }
-                        if (query.isNotEmpty()) TextButton({ query = "" }) { Text(str(R.string.clear_query)) }
+                        key(visit) {
+                            ListSearch(query, { query = it }) {
+                                page === visit && lifecycle.currentState == Lifecycle.State.RESUMED
+                            }
+                        }
                         Button(add) { Text(str(addLabel)) }
                         if (rows.isEmpty()) Text(str(if (data.isEmpty()) R.string.empty_catalog else R.string.no_matches))
                     }
@@ -118,7 +182,7 @@ internal fun DirectoryList(
                         }
                     } else {
                         Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            TextButton({ varieties(id) }, Modifier.weight(1f)) {
+                            TextButton({ page = Any(); varieties(id) }, Modifier.weight(1f)) {
                                 Text(str(R.string.varieties, name), Modifier.fillMaxWidth())
                             }
                             TextButton({ rename(id, name) }, Modifier.weight(0.9f)) { Text(str(R.string.rename)) }

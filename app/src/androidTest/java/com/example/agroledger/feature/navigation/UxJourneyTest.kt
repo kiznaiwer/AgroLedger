@@ -1,5 +1,14 @@
 package com.example.agroledger.feature.navigation
 
+import android.os.Bundle
+import android.os.Parcel
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
+import com.example.agroledger.ui.theme.AgroLedgerTheme
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.example.agroledger.feature.settings.*
 import java.io.File
@@ -10,6 +19,16 @@ import kotlinx.coroutines.cancelAndJoin
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.WindowInsets
+import android.os.SystemClock
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.WindowInsetsAnimation
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.text.AnnotatedString
@@ -153,6 +172,314 @@ class UxJourneyTest {
         requireNotNull(find(button).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
 
     private fun button(label: String) = hasText(label) and hasClickAction()
+    private enum class SearchPage { CULTURES, CROPS, VARIETIES, CATEGORIES }
+
+    private val searchBox = hasSetTextAction()
+    private val clearSearch = button("Очистить поиск")
+
+    private fun openSearch(page: SearchPage, extra: Int = 0): UUID {
+        val season = seed(count = 0)
+        runBlocking {
+            val parent = UUID.randomUUID()
+            if (page == SearchPage.VARIETIES) crops.create(parent, "00Parent")
+            val names = listOf("00A", "00B") + List(extra) { "00X$it" }
+            for (name in names) {
+                val id = UUID.randomUUID()
+                when (page) {
+                    SearchPage.CATEGORIES -> categories.create(id, name)
+                    SearchPage.VARIETIES -> varieties.create(id, parent, name)
+                    SearchPage.CROPS -> crops.create(id, name)
+                    SearchPage.CULTURES -> {
+                        crops.create(id, name)
+                        cycles.create(UUID.randomUUID(), season, id, null, 100)
+                    }
+                }
+            }
+        }
+        selection.value = season
+        see("Поле · Активный")
+        if (page == SearchPage.CULTURES) tap("Культуры") else {
+            tap("Хозяйство")
+            tap(if (page == SearchPage.CATEGORIES) "Категории расходов" else "Справочники")
+            if (page == SearchPage.VARIETIES) tap("Сорта · 00Parent")
+        }
+        find(searchBox)
+        return season
+    }
+
+    private fun savedInput() = requireNotNull(find(searchBox).fetchSemanticsNode()
+        .config[SemanticsActions.SetText].action)
+
+    private fun searchValue() = find(searchBox).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
+    private fun searchRows(page: SearchPage): List<String> {
+        compose.waitForIdle()
+        return listOf("00A", "00B").filter { name ->
+            val text = if (page == SearchPage.CROPS) "Сорта · $name" else name
+            compose.onAllNodes(hasText(text) and !searchBox).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun assertSearch(page: SearchPage, query: String) {
+        assertEquals(query, searchValue())
+        assertEquals(listOf("00A", "00B").filter { it.contains(query) }, searchRows(page))
+    }
+
+    @Test fun cultureClearRetiresInput() = clearRetiresInput(SearchPage.CULTURES)
+    @Test fun cropDirectoryClearRetiresInput() = clearRetiresInput(SearchPage.CROPS)
+    @Test fun varietyDirectoryClearRetiresInput() = clearRetiresInput(SearchPage.VARIETIES)
+    @Test fun categoryDirectoryClearRetiresInput() = clearRetiresInput(SearchPage.CATEGORIES)
+
+    private fun clearRetiresInput(page: SearchPage) {
+        openSearch(page)
+        val failures = mutableListOf<String>()
+        for (scenario in listOf("sameFrame", "afterFrame", "new", "sameText")) {
+            val current = savedInput()
+            compose.runOnIdle { current(AnnotatedString("A")) }
+            assertSearch(page, "A")
+            val old = savedInput()
+            val erase = capture(clearSearch)
+            val expected = when (scenario) {
+                "new" -> "00"
+                "sameText" -> "A"
+                else -> ""
+            }
+            if (scenario == "sameFrame") {
+                compose.runOnIdle {
+                    erase()
+                    old(AnnotatedString("B"))
+                }
+            } else {
+                find(clearSearch).performClick()
+                assertSearch(page, "")
+                if (expected.isNotEmpty()) {
+                    val fresh = savedInput()
+                    compose.runOnIdle { fresh(AnnotatedString(expected)) }
+                    assertSearch(page, expected)
+                }
+                compose.runOnIdle { old(AnnotatedString("B")) }
+            }
+            val value = searchValue()
+            val rows = searchRows(page)
+            val wanted = listOf("00A", "00B").filter { it.contains(expected) }
+            val result = "$page $scenario expected=[$expected] $wanted actual=[$value] $rows"
+            android.util.Log.i("UXI08", result)
+            if (value != expected || rows != wanted) failures += result
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    @Test fun cultureSearchConnectionLifetime() = searchLifetime(SearchPage.CULTURES)
+    @Test fun directorySearchConnectionLifetime() = searchLifetime(SearchPage.CROPS)
+
+    private fun searchLifetime(page: SearchPage) {
+        val season = openSearch(page, extra = 26)
+        val first = savedInput()
+        compose.runOnIdle {
+            first(AnnotatedString("0"))
+            first(AnnotatedString("00"))
+        }
+        assertSearch(page, "00")
+        val initial = find(searchBox).assertIsNotFocused().fetchSemanticsNode().id
+        val oldClear = capture(clearSearch)
+        find(list).performScrollToIndex(10)
+        find(list).performScrollToIndex(24)
+        compose.waitUntil(10000) { compose.onAllNodes(searchBox).fetchSemanticsNodes().isEmpty() }
+        assertTrue(offset() > 0)
+        find(list).performScrollToIndex(0)
+        assertNotEquals(initial, find(searchBox).fetchSemanticsNode().id)
+        compose.runOnIdle { first(AnnotatedString("B")) }
+        assertSearch(page, "00")
+        compose.runOnIdle { oldClear() }
+        assertSearch(page, "00")
+
+        val input = savedInput()
+        val clear = capture(clearSearch)
+        compose.runOnIdle {
+            input(AnnotatedString("A"))
+            clear()
+        }
+        assertSearch(page, "A")
+        val fromA = capture(clearSearch)
+        compose.runOnIdle {
+            input(AnnotatedString("B"))
+            input(AnnotatedString("A"))
+            fromA()
+        }
+        assertSearch(page, "A")
+        compose.runOnIdle { fromA() }
+        assertSearch(page, "A")
+        val beforeReset = capture(clearSearch)
+        find(clearSearch).performClick()
+        assertSearch(page, "")
+        val fresh = savedInput()
+        compose.runOnIdle { fresh(AnnotatedString("A")); beforeReset() }
+        assertSearch(page, "A")
+        compose.runOnIdle { beforeReset() }
+        assertSearch(page, "A")
+
+        val beforeLeave = capture(clearSearch)
+        if (page == SearchPage.CULTURES) {
+            val other = seed("Другой", count = 0)
+            selection.value = other
+            see("Другой · Активный")
+            see("Культуры: 0")
+            selection.value = season
+            see("Поле · Активный")
+            see("Культуры: 1")
+        } else {
+            val open = capture(button("Сорта · 00A"))
+            compose.runOnIdle { open(); fresh(AnnotatedString("B")) }
+            see("Справочник пока пуст")
+            assertEquals("", searchValue())
+            tap("Назад")
+        }
+        assertSearch(page, "A")
+        compose.runOnIdle { fresh(AnnotatedString("B")) }
+        assertSearch(page, "A")
+        compose.runOnIdle { beforeLeave() }
+        assertSearch(page, "A")
+
+        val old = savedInput()
+        val previous = capture(clearSearch)
+        compose.activityRule.scenario.recreate()
+        assertSearch(page, "A")
+        compose.runOnIdle { old(AnnotatedString("B")) }
+        assertSearch(page, "A")
+        compose.runOnIdle { previous() }
+        assertSearch(page, "A")
+        find(clearSearch).performClick()
+        assertSearch(page, "")
+
+        find(searchBox).performClick()
+        val id = find(searchBox and isFocused()).fetchSemanticsNode().id
+        find(searchBox).performTextInput("0A")
+        find(searchBox).performTextInputSelection(androidx.compose.ui.text.TextRange(1))
+        find(searchBox).performTextInput("0")
+        assertEquals(id, find(searchBox and isFocused()).fetchSemanticsNode().id)
+        assertEquals("00A", searchValue())
+        assertEquals(2, find(searchBox).fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange].start)
+        Espresso.closeSoftKeyboard()
+        assertSearch(page, "00A")
+        find(clearSearch).performSemanticsAction(SemanticsActions.OnClick)
+        find(searchBox and isFocused())
+        assertSearch(page, "")
+        find(searchBox).performTextInput("B")
+        Espresso.closeSoftKeyboard()
+        assertSearch(page, "B")
+        android.util.Log.i("UXI08", "$page disposed=$initial session=recreated IME=B cursor=2")
+    }
+
+    @Test fun delayedSeasonFocusAfterReplacementAndOwnerChange() = delayedSeasonFocus(replace = true)
+
+    @Test fun delayedSeasonFocusExpiresOnRootChange() = delayedSeasonFocus(replace = false)
+
+    private fun delayedSeasonFocus(replace: Boolean) {
+        val season = seed()
+        selection.value = season
+        val focused = mutableStateOf(true)
+        compose.runOnIdle {
+            compose.activity.setContent {
+                val window = LocalWindowInfo.current
+                val controlled = remember(window) {
+                    object : WindowInfo by window {
+                        override val isWindowFocused get() = focused.value
+                    }
+                }
+                CompositionLocalProvider(LocalWindowInfo provides controlled) {
+                    AgroLedgerTheme { AgroLedgerApp() }
+                }
+            }
+        }
+        val open = button("Поле · Активный")
+        val menu = button("Хозяйство")
+        find(open)
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        fun delayedDismiss() {
+            find(open).performSemanticsAction(SemanticsActions.OnClick)
+            find(button("Управление сезонами"))
+            compose.runOnIdle { focused.value = false }
+            find(button("Отмена")).performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitForIdle()
+            find(menu).performSemanticsAction(SemanticsActions.RequestFocus)
+            find(menu and isFocused())
+        }
+        val first = find(open).fetchSemanticsNode().id
+        delayedDismiss()
+        if (replace) {
+            selection.value = null
+            find(button("Выбрать сезон"))
+            compose.onNode(open).assertDoesNotExist()
+            selection.value = season
+            val next = find(open).fetchSemanticsNode().id
+            assertNotEquals(first, next)
+            find(menu and isFocused())
+            compose.runOnIdle { focused.value = true }
+            compose.waitForIdle()
+            val captured = compose.onAllNodes(open and isFocused()).fetchSemanticsNodes().isNotEmpty()
+            val retained = compose.onAllNodes(menu and isFocused()).fetchSemanticsNodes().size == 1
+            android.util.Log.i("UXI08", "R02 before=$first replacement=$next captured=$captured menuFocused=$retained")
+            assertTrue("R02 replacement captured=$captured menuFocused=$retained", retained && !captured)
+            find(menu).assertIsFocused()
+            find(open).assertIsNotFocused()
+            return
+        }
+
+        find(tab and hasText("Культуры")).performSemanticsAction(SemanticsActions.OnClick)
+        selected("Культуры")
+        find(menu).performSemanticsAction(SemanticsActions.RequestFocus)
+        find(menu and isFocused())
+        compose.runOnIdle { focused.value = true }
+        compose.waitForIdle()
+        find(menu).assertIsFocused()
+        find(open).assertIsNotFocused()
+        android.util.Log.i("UXI08", "R02 ownerChanged menuFocused=true")
+    }
+
+    private fun savedBytes(): Int {
+        // Measure the completed save directly. Do not retain a framework-owned Bundle across recreation.
+        val bytes = compose.runOnIdle {
+            val state = Bundle()
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(compose.activity, state)
+            val parcel = Parcel.obtain()
+            try {
+                parcel.writeBundle(state)
+                android.util.Log.i("UXI08", "R04 savedKeys=${state.keySet()} size=${parcel.dataSize()}")
+                parcel.dataSize()
+            } finally {
+                parcel.recycle()
+            }
+        }
+        compose.activityRule.scenario.recreate()
+        return bytes
+    }
+
+    @Test fun longQuerySavedStateComparedWithJournal() {
+        openSearch(SearchPage.CULTURES)
+        // Keep the text narrow. This measures serialization, not the width of a huge paragraph.
+        val large = "A" + "\u200B".repeat(40000)
+        fun sample(screen: String) {
+            assertEquals("", searchValue())
+            val base = savedBytes()
+            val set = savedInput()
+            compose.runOnIdle { set(AnnotatedString(large)) }
+            assertEquals(large.length, searchValue().length)
+            val bytes = savedBytes()
+            assertTrue(searchValue() == large)
+            android.util.Log.i("UXI08", "R04 $screen chars=${large.length} base=$base total=$bytes delta=${bytes - base}")
+            val reset = savedInput()
+            compose.runOnIdle { reset(AnnotatedString("")) }
+            assertEquals("", searchValue())
+        }
+        sample("cultures")
+        tap("Хозяйство")
+        tap("Справочники")
+        sample("directory")
+        tap("Назад")
+        tap("Журнал")
+        sample("journal")
+    }
+
     private fun rows() = runBlocking { seasons.observeSeasons().first() }
 
     @Test fun backCapturedOnCleanFormChecksLatestInputBeforeRecomposition() {
@@ -419,6 +746,17 @@ class UxJourneyTest {
         find(manage and isFocused())
         find(button("Отмена")).performSemanticsAction(SemanticsActions.OnClick)
         find(open and isFocused())
+        key(KeyEvent.KEYCODE_ENTER)
+        find(manage and isFocused())
+        val oldCancel = capture(button("Отмена"))
+        Espresso.pressBack()
+        find(open and isFocused())
+        key(KeyEvent.KEYCODE_ENTER)
+        find(manage and isFocused())
+        compose.runOnIdle { oldCancel() }
+        find(manage).assertIsFocused()
+        find(button("Отмена")).performSemanticsAction(SemanticsActions.OnClick)
+        find(open and isFocused())
         assertTrue(attempts.isEmpty())
     }
 
@@ -441,23 +779,149 @@ class UxJourneyTest {
         android.util.Log.i("UXI03", "${view.width}x${view.height} safe=$safe ime=$ime font=$scale")
     }
 
+    private fun windowState(stage: String) = compose.runOnUiThread {
+        val a = compose.activity
+        val v = a.window.decorView
+        Log.i("RV03", "t=${SystemClock.uptimeMillis()} $stage activity=${a.toString().substringAfterLast('@')} " +
+            "decor=${System.identityHashCode(v)} token=${v.windowToken} requested=${a.requestedOrientation} " +
+            "orientation=${a.resources.configuration.orientation} win=${v.width}x${v.height} " +
+            "focus=${v.hasWindowFocus()} ime=${v.rootWindowInsets?.isVisible(WindowInsets.Type.ime())}")
+        a.requestedOrientation
+    }
+
+    private data class SaveFrame(
+        val id: Int, val parent: Int?, val raw: Rect, val clipped: Rect,
+        val safe: Rect, val viewport: Rect, val offset: Float, val max: Float,
+    ) {
+        fun fullyVisible() = !raw.isEmpty && raw == clipped && viewport.intersect(raw) == raw &&
+            safe.intersect(raw) == raw
+    }
+
+    private class SeasonProbe(node: SemanticsNode, activity: MainActivity) {
+        private val root = requireNotNull(node.root)
+        private val view = root as View
+        private val decor = view.rootView as ViewGroup
+        private val observer = View(decor.context)
+        private val active = mutableSetOf<WindowInsetsAnimation>()
+        private val save = hasText("Сохранить") and hasClickAction()
+        private val name = hasSetTextAction() and hasText("Лето")
+        private var previous: SaveFrame? = null
+        private var stable: SaveFrame? = null
+        private val draw = ViewTreeObserver.OnPreDrawListener {
+            val current = frame()
+            stable = current?.takeIf { it == previous }
+            previous = current
+            true
+        }
+
+        init {
+            check(decor === activity.window.decorView)
+            Log.i("RV03", "t=${SystemClock.uptimeMillis()} bind root=${System.identityHashCode(root)} " +
+                "activity=${activity.toString().substringAfterLast('@')} decor=${System.identityHashCode(decor)} " +
+                "token=${view.windowToken} sameWindow=${view.windowToken === decor.windowToken}")
+            observer.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimation) {
+                    if (animation.typeMask and WindowInsets.Type.ime() != 0) {
+                        active.add(animation)
+                        previous = null
+                        stable = null
+                    }
+                }
+                override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>): WindowInsets {
+                    return insets
+                }
+                override fun onEnd(animation: WindowInsetsAnimation) {
+                    active.remove(animation)
+                }
+            })
+            decor.addView(observer, 0, 0)
+            decor.viewTreeObserver.addOnPreDrawListener(draw)
+        }
+
+        fun close() {
+            decor.viewTreeObserver.removeOnPreDrawListener(draw)
+            decor.removeView(observer)
+        }
+
+        private fun nodes(node: SemanticsNode): Sequence<SemanticsNode> = sequence {
+            yield(node)
+            node.children.forEach { yieldAll(nodes(it)) }
+        }
+
+        // Visibility can precede both the inset animation and the change of scroll parent.
+        private fun frame(): SaveFrame? {
+            val insets = view.rootWindowInsets ?: return null
+            if (!view.hasWindowFocus() || !insets.isVisible(WindowInsets.Type.ime()) ||
+                active.isNotEmpty() || decor.isLayoutRequested || view.isLayoutRequested
+            ) return null
+            val tree = nodes(root.semanticsOwner.rootSemanticsNode).toList()
+            if (tree.none { name.matches(it) && isFocused().matches(it) }) return null
+            val action = tree.singleOrNull { save.matches(it) } ?: return null
+            val parent = generateSequence(action.parent) { it.parent }.firstOrNull { hasScrollAction().matches(it) }
+            val axis = parent?.config?.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
+            val edges = insets.getInsets(
+                WindowInsets.Type.ime() or WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+            )
+            val safe = Rect(edges.left.toFloat(), edges.top.toFloat(),
+                (decor.width - edges.right).toFloat(), (decor.height - edges.bottom).toFloat())
+            val viewport = parent?.boundsInWindow ?: safe
+            if (viewport.isEmpty || viewport.intersect(safe) != viewport) return null
+            return SaveFrame(action.id, parent?.id, Rect(action.positionInWindow, action.size.toSize()),
+                action.boundsInWindow, safe, viewport, axis?.value?.invoke() ?: 0f, axis?.maxValue?.invoke() ?: 0f)
+        }
+
+        fun poll(): SaveFrame? {
+            view.postInvalidateOnAnimation()
+            return stable?.takeIf { it == frame() }
+        }
+
+        fun status() = "focus=${view.hasWindowFocus()} animations=${active.size} " +
+            "ime=${view.rootWindowInsets?.getInsets(WindowInsets.Type.ime())} last=$previous stable=$stable"
+    }
+
     @Test fun rotatedSeasonDraftHasReachableSaveWithKeyboard() {
+        val requested = windowState("initial")
+        val initial = compose.activity.resources.configuration.orientation
         tap("Создать сезон")
         type("Название", "Лето")
         viewport()
-        rotate(true)
+        var probe: SeasonProbe? = null
         try {
-            find(hasSetTextAction() and hasText("Лето")).performClick()
-            fun ime() = compose.runOnUiThread {
-                compose.activity.window.decorView.rootWindowInsets.isVisible(WindowInsets.Type.ime())
+            rotate(true)
+            compose.waitUntil(10000) { compose.runOnUiThread { compose.activity.window.decorView.hasWindowFocus() } }
+            val name = hasSetTextAction() and hasText("Лето")
+            val field = find(name)
+            val node = field.fetchSemanticsNode()
+            val window = compose.runOnUiThread { SeasonProbe(node, compose.activity) }
+            probe = window
+            field.performClick()
+            fun awaitFrame(visible: Boolean): SaveFrame {
+                var result: SaveFrame? = null
+                compose.waitUntil(10000) {
+                    result = compose.runOnUiThread { window.poll() }
+                    result?.let { !visible || it.fullyVisible() } == true
+                }
+                return requireNotNull(result).also { Log.i("RV03", "visibleRequired=$visible $it") }
             }
-            compose.waitUntil(10000) { ime() }
-            // An accessory/floating IME can be visible without shrinking the window.
-            // In that case Save stays pinned. With a compact viewport it scrolls.
-            val save = button("Сохранить")
-            val scroll = save and hasAnyAncestor(hasScrollAction())
-            if (compose.onAllNodes(scroll).fetchSemanticsNodes().isNotEmpty()) find(scroll).performScrollTo()
-            val bounds = find(save).assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInWindow
+            val before = awaitFrame(false)
+            if (before.parent != null && !before.fullyVisible()) {
+                val dy = when {
+                    before.raw.bottom > before.viewport.bottom -> before.raw.bottom - before.viewport.bottom
+                    else -> before.raw.top - before.viewport.top
+                }
+                check(dy != 0f && before.offset + dy in 0f..before.max) { "Unreachable $before dy=$dy" }
+                val parent = SemanticsMatcher("Season scroll parent") { it.id == before.parent }
+                compose.onNode(parent and hasScrollAction()).performSemanticsAction(SemanticsActions.ScrollBy) {
+                    assertTrue(it(0f, dy))
+                }
+            }
+            val after = awaitFrame(true)
+            val found = find(button("Сохранить"))
+            val action = found.assertIsDisplayed().assertIsEnabled().fetchSemanticsNode()
+            assertEquals(after.id, action.id)
+            val bounds = action.boundsInWindow
+            assertEquals(after.raw, bounds)
+            find(name).assertIsFocused()
             viewport()
             compose.runOnIdle {
                 val view = compose.activity.window.decorView
@@ -467,14 +931,25 @@ class UxJourneyTest {
                 assertTrue(bounds.top >= safe.top - 1 && bounds.bottom <= view.height - safe.bottom + 1)
             }
             Espresso.pressBack()
-            compose.waitUntil(10000) { !ime() }
+            compose.waitUntil(10000) {
+                compose.runOnUiThread {
+                    !compose.activity.window.decorView.rootWindowInsets.isVisible(WindowInsets.Type.ime())
+                }
+            }
             see("Лето")
             tap("Назад")
             dialog("Выйти")
             selected("Обзор")
             assertTrue(rows().isEmpty())
+        } catch (failure: Throwable) {
+            Log.e("RV03", compose.runOnUiThread { probe?.status() ?: "Before binding" })
+            runCatching { compose.onAllNodes(isRoot()).printToLog("Journey", maxDepth = 12) }.onFailure { failure.addSuppressed(it) }
+            throw failure
         } finally {
-            rotate(false)
+            compose.runOnUiThread { probe?.close() }
+            rotate(initial == Configuration.ORIENTATION_LANDSCAPE)
+            compose.activityRule.scenario.onActivity { it.requestedOrientation = requested }
+            windowState("restored")
         }
     }
 

@@ -4,6 +4,17 @@ import com.example.agroledger.feature.settings.*
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.WindowInsets
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.WindowInsetsAnimation
+import android.os.SystemClock
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsOwner
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.text.AnnotatedString
 import com.example.agroledger.ui.theme.ThemeMode
 import androidx.compose.ui.semantics.Role
@@ -361,30 +372,159 @@ class CultureJourneyTest {
         }
     }
 
+    private data class SaveFrame(
+        val id: Int, val raw: Rect, val clipped: Rect, val viewport: Rect,
+        val offset: Float, val max: Float, val inScroll: Boolean, val safeBottom: Float,
+    ) {
+        val visible get() = raw == clipped && raw.height > 0 && raw.bottom <= safeBottom &&
+            (!inScroll || (raw.top >= viewport.top && raw.bottom <= viewport.bottom))
+    }
+
+    // isVisible(ime) can be true while the fixed button is still being replaced by the scrollable one.
+    private class FormProbe(private val decor: ViewGroup, private val owner: SemanticsOwner) {
+        private val observer = View(decor.context)
+        private val animations = mutableSetOf<WindowInsetsAnimation>()
+        private val save = hasText("Сохранить") and hasClickAction()
+        val scroller = hasScrollAction() and hasAnyDescendant(hasSetTextAction() and hasText("Площадь"))
+        private var previous: SaveFrame? = null
+        private var stable: SaveFrame? = null
+        private val draw = ViewTreeObserver.OnPreDrawListener {
+            val frame = sample("draw")
+            stable = frame?.takeIf { it == previous }
+            previous = frame
+            true
+        }
+
+        init {
+            // Observe a sibling without replacing Compose's own inset animation callback.
+            observer.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimation) {
+                    if (animation.typeMask and WindowInsets.Type.ime() != 0) animations.add(animation)
+                }
+                override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>) = insets
+                override fun onEnd(animation: WindowInsetsAnimation) { animations.remove(animation) }
+            })
+            decor.addView(observer, 0, 0)
+            decor.viewTreeObserver.addOnPreDrawListener(draw)
+        }
+
+        fun close() {
+            decor.viewTreeObserver.removeOnPreDrawListener(draw)
+            decor.removeView(observer)
+        }
+
+        private fun nodes(node: SemanticsNode): Sequence<SemanticsNode> = sequence {
+            yield(node)
+            node.children.forEach { yieldAll(nodes(it)) }
+        }
+
+        // All coordinates, including the unclipped size, refer to the same window and UI frame.
+        fun sample(stage: String): SaveFrame? {
+            val tree = nodes(owner.rootSemanticsNode).toList()
+            val target = tree.singleOrNull { save.matches(it) }
+            val scroll = tree.singleOrNull { scroller.matches(it) }
+            val axis = scroll?.config?.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
+            val insets = decor.rootWindowInsets
+            val ime = insets.getInsets(WindowInsets.Type.ime())
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val shown = insets.isVisible(WindowInsets.Type.ime())
+            val bottom = (decor.height - maxOf(ime.bottom, bars.bottom)).toFloat()
+            val frame = if (target == null || scroll == null || axis == null) null else SaveFrame(
+                target.id, Rect(target.positionInWindow, target.size.toSize()), target.boundsInWindow,
+                scroll.boundsInWindow, axis.value(), axis.maxValue(), hasAnyAncestor(scroller).matches(target), bottom,
+            )
+            if (stage != "poll" && (stage != "draw" || frame != previous)) {
+                val focus = tree.filter { it.config.getOrNull(SemanticsProperties.Focused) == true }.map { it.id }
+                Log.i("RV02", "t=${SystemClock.uptimeMillis()} $stage win=${decor.width}x${decor.height} " +
+                    "density=${decor.resources.displayMetrics.density} imeVisible=$shown ime=$ime bars=$bars " +
+                    "anim=${animations.size} windowFocus=${decor.hasWindowFocus()} focus=$focus $frame")
+            }
+            if (frame == null || !decor.hasWindowFocus() || !shown || ime.bottom <= 0 || animations.isNotEmpty()) return null
+            // The scroll viewport or the fixed action must actually have reached the safe edge.
+            val edge = if (frame.inScroll) frame.viewport.bottom else frame.raw.bottom
+            return frame.takeIf { edge == bottom }
+        }
+
+        fun settled(): SaveFrame? {
+            decor.postInvalidateOnAnimation()
+            return stable?.takeIf { it == sample("poll") }
+        }
+    }
+
+    private fun orientation(stage: String) = compose.runOnUiThread {
+        val activity = compose.activity
+        val view = activity.window.decorView
+        Log.i("RV02", "t=${SystemClock.uptimeMillis()} $stage requested=${activity.requestedOrientation} " +
+            "orientation=${activity.resources.configuration.orientation} win=${view.width}x${view.height} " +
+            "focus=${view.hasWindowFocus()} ime=${view.rootWindowInsets?.isVisible(WindowInsets.Type.ime())}")
+        activity.requestedOrientation
+    }
+
     @Test fun landscapeImeBackKeepsCycleDraftAndSaveReachable() {
+        val requested = orientation("initial")
+        val initial = compose.activity.resources.configuration.orientation
         enter(seed(), 1)
         tap("Добавить культуру")
         see("Культура: Выберите культуру")
-        rotate(true)
+        var probe: FormProbe? = null
         try {
+            rotate(true)
+            orientation("rotated")
+            compose.waitUntil(10000) { compose.runOnUiThread { compose.activity.hasWindowFocus() } }
             val field = find(hasText("Площадь") and hasSetTextAction())
-            field.performScrollTo().performClick().performTextReplacement("5")
-            fun ime() = compose.runOnUiThread {
-                compose.activity.window.decorView.rootWindowInsets.isVisible(WindowInsets.Type.ime())
+            val owner = requireNotNull(field.fetchSemanticsNode().root).semanticsOwner
+            val form = compose.runOnUiThread { FormProbe(compose.activity.window.decorView as ViewGroup, owner) }
+            probe = form
+            fun sample(stage: String) = compose.runOnUiThread { form.sample(stage) }
+            fun awaitFrame(visible: Boolean): SaveFrame {
+                var ready: SaveFrame? = null
+                compose.waitUntil(10000) {
+                    ready = compose.runOnUiThread { form.settled() }?.takeIf { !visible || it.visible }
+                    ready != null
+                }
+                return requireNotNull(ready)
             }
-            compose.waitUntil(10000) { ime() }
+            sample("beforeInput")
+            field.performScrollTo().performClick().performTextReplacement("5")
+            sample("afterInput")
+            see("Эквивалент: 0,05 га")
             val save = find(button("Сохранить"))
-            if (compose.onAllNodes(button("Сохранить") and hasAnyAncestor(hasScrollAction()))
-                    .fetchSemanticsNodes().isNotEmpty()) save.performScrollTo()
+            val before = awaitFrame(visible = false)
+            sample("beforeScroll")
+            if (before.inScroll && !before.visible) {
+                val delta = if (before.raw.top < before.viewport.top) before.raw.top - before.viewport.top
+                    else before.raw.bottom - before.viewport.bottom
+                assertTrue("Save outside scroll range: $before", before.offset + delta in 0f..before.max)
+                compose.onNode(form.scroller).performSemanticsAction(SemanticsActions.ScrollBy) {
+                    assertTrue("Scroll rejected: $before", it(0f, delta))
+                }
+            }
+            sample("afterScroll")
+            val reached = awaitFrame(visible = true)
+            assertEquals(reached, sample("assert"))
             save.assertIsDisplayed().assertIsEnabled()
+            assertTrue("Save must remain fully visible above IME", sample("verified")?.visible == true)
             Espresso.pressBack()
-            compose.waitUntil(10000) { !ime() }
+            compose.waitUntil(10000) {
+                compose.runOnUiThread {
+                    !compose.activity.window.decorView.rootWindowInsets.isVisible(WindowInsets.Type.ime())
+                }
+            }
+            sample("back")
             see("Эквивалент: 0,05 га")
             tap("Назад")
             dialog("Продолжить ввод")
             see("5")
+        } catch (failure: Throwable) {
+            compose.runOnUiThread { probe?.sample("failed") }
+            compose.onRoot().printToLog("Journey")
+            throw failure
         } finally {
-            rotate(false)
+            compose.runOnUiThread { probe?.close() }
+            rotate(initial == Configuration.ORIENTATION_LANDSCAPE)
+            compose.activityRule.scenario.onActivity { it.requestedOrientation = requested }
+            compose.waitUntil(15000) { compose.activity.resources.configuration.orientation == initial }
+            orientation("restored")
         }
     }
 

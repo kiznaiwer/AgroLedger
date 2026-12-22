@@ -9,7 +9,7 @@ import com.example.agroledger.feature.season.SeasonPicker
 import com.example.agroledger.feature.season.SeasonViewModel
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import com.example.agroledger.feature.crop.Search
+import com.example.agroledger.feature.crop.ListSearch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -38,6 +38,10 @@ private fun Panel.valid(summary: Overview, journal: JournalState): Boolean {
         !journal.failed && !journal.loading && journal.positions.isNotEmpty())
 }
 
+// A requester can be attached again after its original button leaves composition.
+private class PanelOrigin(val panel: Panel, val target: FocusRequester, val attachment: Any)
+private class FocusReturn(val origin: PanelOrigin, val interaction: Any)
+
 @Composable
 internal fun RootShell(
     nav: Navigator, overview: OverviewViewModel, journal: JournalViewModel,
@@ -47,11 +51,14 @@ internal fun RootShell(
     val owner = nav.root
     val section = owner.section
     val interaction = owner.interaction
-    val attached = remember(owner) { mutableSetOf<FocusRequester>() }
+    val attached = remember(owner) { mutableStateMapOf<FocusRequester, Any>() }
     @Composable fun anchor(target: FocusRequester): Modifier {
         DisposableEffect(owner, target) {
-            attached.add(target)
-            onDispose { attached.remove(target) }
+            val attachment = Any()
+            attached[target] = attachment
+            onDispose {
+                if (attached[target] === attachment) attached.remove(target)
+            }
         }
         return Modifier.focusRequester(target)
     }
@@ -67,7 +74,27 @@ internal fun RootShell(
     // Restore the write barrier only. A retained request can attach a fresh panel owner.
     var choosing by rememberSaveable { mutableStateOf<String?>(null) }
     val add = remember { FocusRequester() }
-    var restore by remember(owner) { mutableStateOf<FocusRequester?>(null) }
+    var origin by remember(owner) { mutableStateOf<PanelOrigin?>(null) }
+    var restore by remember(owner) { mutableStateOf<FocusReturn?>(null) }
+
+    fun show(next: Panel, target: FocusRequester) {
+        val attachment = attached[target] ?: return
+        nav.show(owner, next)
+        if (nav.panel === next) {
+            restore = null
+            origin = PanelOrigin(next, target, attachment)
+        }
+    }
+
+    fun close(current: Panel): Boolean {
+        if (!nav.dismiss(owner, current)) return false
+        // A picker restored for a pending write has no original trigger in this composition.
+        restore = origin?.takeIf { it.panel === current && attached[it.target] === it.attachment }
+            ?.let { FocusReturn(it, owner.interaction) }
+        origin = null
+        return true
+    }
+
     val operation = season?.let { Panel(it.id, state.mode.takeIf { log }) }
     val enabled = operation?.valid(summary, state) == true
 
@@ -99,7 +126,7 @@ internal fun RootShell(
                         { nav.active(owner) && owner.interaction === interaction && nav.panel == null &&
                             reportSession === opening },
                         opening, { owner.renew(); reportSession = it }) {
-                        TextButton({ if (available()) nav.show(owner, Panel()) }, anchor(menu)) {
+                        TextButton({ if (available()) show(Panel(), menu) }, anchor(menu)) {
                             Text(str(R.string.nav_menu))
                         }
                     }
@@ -152,7 +179,7 @@ internal fun RootShell(
                                 Text(str(section.title), Modifier.semantics { heading() },
                                     style = MaterialTheme.typography.headlineSmall)
                                 TextButton({
-                                    if (available()) nav.show(owner, Panel())
+                                    if (available()) show(Panel(), menu)
                                 }, anchor(menu)) { Text(str(R.string.nav_menu)) }
                             }
                             SeasonContext(summary, { anchor(selector) }, { retry() }) {
@@ -160,7 +187,7 @@ internal fun RootShell(
                                 if (available() && latest.seasons == summary.seasons &&
                                     latest.selection == summary.selection) {
                                     if (latest.seasons.data?.isEmpty() == true) nav.open(owner, NewSeason)
-                                    else nav.show(owner, Panel(picker = true))
+                                    else show(Panel(picker = true), selector)
                                 }
                             }
                             if (section == Section.Crops) {
@@ -173,7 +200,7 @@ internal fun RootShell(
                                 Button({
                                     if (available() && operation != null && (!log || filters?.current(state) == true) &&
                                         operation.valid(overview.state.value, journal.state.value)) {
-                                        nav.show(owner, Panel(operation.seasonId, operation.mode))
+                                        show(Panel(operation.seasonId, operation.mode), add)
                                     }
                                 }, anchor(add), enabled = enabled) { Text(str(R.string.nav_add)) }
                             }
@@ -197,15 +224,9 @@ internal fun RootShell(
                                             }
                                         }
                                     }
-                                    section == Section.Crops -> key(session) {
-                                        Search(query, label = R.string.culture_search) {
-                                            if (canBrowse()) query = it
-                                        }
-                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s2)) {
-                                            Text(str(R.string.cultures_count, rows.size))
-                                            if (query.isNotEmpty()) TextButton({
-                                                if (canBrowse()) query = ""
-                                            }) { Text(str(R.string.clear_query)) }
+                                    section == Section.Crops -> key(session, interaction) {
+                                        ListSearch(query, { query = it }, R.string.culture_search, rows.size) {
+                                            canBrowse()
                                         }
                                         if (summary.positions.data.isNullOrEmpty()) Text(str(R.string.cultures_empty))
                                         else if (rows.isEmpty()) Text(str(R.string.no_matches))
@@ -287,10 +308,7 @@ internal fun RootShell(
         val picker = hiltViewModel<SeasonViewModel>(rememberViewModelStoreOwner())
         val result = picker.uiState.collectAsStateWithLifecycle().value
         fun dismissPicker() {
-            if (panel != null && nav.dismiss(owner, panel)) {
-                choosing = null
-                restore = selector
-            }
+            if (panel != null && close(panel)) choosing = null
         }
         LaunchedEffect(choosing, panel, result.isWriting, result.pendingSelectionId, result.selectedSeasonId) {
             val target = choosing ?: return@LaunchedEffect
@@ -313,7 +331,7 @@ internal fun RootShell(
         }
     } else if (panel != null) key(panel) {
         fun dismiss() {
-            if (nav.dismiss(owner, panel)) restore = if (panel.seasonId == null) menu else add
+            close(panel)
         }
         if (panel.valid(summary, state)) {
             RootSheet(panel, { dismiss() }) { route ->
@@ -323,12 +341,18 @@ internal fun RootShell(
         } else LaunchedEffect(panel) { dismiss() }
     }
     val window = LocalWindowInfo.current
-    LaunchedEffect(restore, owner, panel, interaction) {
-        val target = restore ?: return@LaunchedEffect
-        snapshotFlow { window.isWindowFocused || !available() }.first { it }
-        val allowed = target !== add || operation?.valid(overview.state.value, journal.state.value) == true
-        if (window.isWindowFocused && available() && allowed && target in attached) target.requestFocus()
-        if (restore === target) restore = null
+    val request = restore
+    LaunchedEffect(request, owner, window) {
+        if (request == null) return@LaunchedEffect
+        val source = request.origin
+        fun current() = restore === request && owner.interaction === request.interaction &&
+            attached[source.target] === source.attachment && available()
+        snapshotFlow { window.isWindowFocused || !current() }.first { it }
+        if (restore !== request) return@LaunchedEffect
+        val allowed = source.target !== add || operation?.valid(overview.state.value, journal.state.value) == true
+        val returnFocus = window.isWindowFocused && current() && allowed
+        restore = null
+        if (returnFocus) source.target.requestFocus()
     }
 }
 
