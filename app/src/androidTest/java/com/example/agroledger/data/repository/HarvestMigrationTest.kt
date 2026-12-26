@@ -38,8 +38,8 @@ class HarvestMigrationTest {
         context.deleteDatabase(file)
     }
 
-    private fun checkSchema(sql: SupportSQLiteDatabase) {
-        assertEquals(4, sql.version)
+    private fun checkSchema(sql: SupportSQLiteDatabase, expectedVersion: Int) {
+        assertEquals(expectedVersion, sql.version)
         sql.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
         sql.query("SELECT * FROM harvests").use { assertFalse(it.moveToFirst()) }
         sql.query("PRAGMA index_info(index_harvests_cycleId_date)").use {
@@ -51,11 +51,11 @@ class HarvestMigrationTest {
 
     private suspend fun open(block: suspend (AgroLedgerDatabase) -> Unit) {
         val db = Room.databaseBuilder(context, AgroLedgerDatabase::class.java, file)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .addCallback(catalogCallback)
             .build()
         try {
-            checkSchema(db.openHelper.writableDatabase)
+            checkSchema(db.openHelper.writableDatabase, expectedVersion = 5)
             block(db)
         } finally {
             db.close()
@@ -99,7 +99,7 @@ class HarvestMigrationTest {
     }
 
     @Test
-    fun freshV4HasEmptyHarvestTableAndOriginalCatalogs() = runBlocking {
+    fun freshV5HasEmptyHarvestTableAndOriginalCatalogs() = runBlocking {
         open { db ->
             assertEquals(30, db.cropDao().observeCrops().first().size)
             assertEquals(10, db.expenseCategoryDao().observeCategories().first().size)
@@ -128,7 +128,7 @@ class HarvestMigrationTest {
             snapshot(sql)
         }
         helper.runMigrationsAndValidate(file, 4, true, MIGRATION_3_4).use { sql ->
-            checkSchema(sql)
+            checkSchema(sql, expectedVersion = 4)
             assertEquals(before, snapshot(sql))
         }
         repeat(2) {
@@ -150,7 +150,8 @@ class HarvestMigrationTest {
             addSeason(sql)
             addCycle(sql)
         }
-        helper.runMigrationsAndValidate(file, 4, true, MIGRATION_2_3, MIGRATION_3_4).use { checkSchema(it) }
+        helper.runMigrationsAndValidate(file, 4, true, MIGRATION_2_3, MIGRATION_3_4)
+            .use { checkSchema(it, expectedVersion = 4) }
         open { db ->
             assertEquals(10, db.expenseCategoryDao().observeCategories().first().size)
             assertEquals(crop, db.cropDao().observeCrops().first().single().id)
@@ -163,7 +164,7 @@ class HarvestMigrationTest {
     fun v1ThroughV2AndV3KeepsSeasonAndSeedsBothCatalogsOnce() = runBlocking {
         helper.createDatabase(file, 1).use { addSeason(it) }
         helper.runMigrationsAndValidate(file, 4, true, MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
-            .use { checkSchema(it) }
+            .use { checkSchema(it, expectedVersion = 4) }
         open { db ->
             assertEquals(updated, db.seasonDao().findById(season)!!.updatedAt)
             assertEquals(30, db.cropDao().observeCrops().first().size)

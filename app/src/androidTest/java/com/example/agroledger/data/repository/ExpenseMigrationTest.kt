@@ -39,12 +39,12 @@ class ExpenseMigrationTest {
 
     private suspend fun open(block: suspend (AgroLedgerDatabase) -> Unit) {
         val db = Room.databaseBuilder(context, AgroLedgerDatabase::class.java, file)
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .addCallback(catalogCallback)
             .build()
         try {
             val sql = db.openHelper.writableDatabase
-            assertEquals(4, sql.version)
+            assertEquals(5, sql.version)
             sql.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
             block(db)
         } finally {

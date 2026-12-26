@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.example.agroledger.data.local.MIGRATION_1_2
 import com.example.agroledger.data.local.MIGRATION_2_3
 import com.example.agroledger.data.local.MIGRATION_3_4
+import com.example.agroledger.data.local.MIGRATION_4_5
 import com.example.agroledger.data.repository.HarvestRepositoryImpl
 import com.example.agroledger.domain.repository.HarvestRepository
 import com.example.agroledger.data.local.catalogCallback
@@ -68,7 +69,7 @@ abstract class SeasonDataModule {
         @Singleton
         fun provideDatabase(@ApplicationContext context: Context): AgroLedgerDatabase =
             Room.databaseBuilder(context, AgroLedgerDatabase::class.java, "agroledger.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(catalogCallback)
                 .build()
     }
