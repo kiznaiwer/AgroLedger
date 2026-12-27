@@ -104,6 +104,9 @@ class ProductionCycleRepositoryImpl @Inject constructor(
             if (!sameLinks && database.harvestDao().existsForCycle(id)) {
                 return@withTransaction Failure(HAS_HARVESTS)
             }
+            if (!sameLinks && database.saleDao().existsForCycle(id)) {
+                return@withTransaction Failure(HAS_SALES)
+            }
         }
         if (!isValidArea(areaSquareMeters)) return@withTransaction Invalid(ProductionFieldError.NEGATIVE_AREA)
         if (database.cropDao().findById(cropId) == null) return@withTransaction Failure(CROP_NOT_FOUND)

@@ -19,6 +19,7 @@
     <string name="missing_variety">Сорт не найден</string>
     <string name="wrong_crop">Сорт принадлежит другой культуре</string>
     <string name="cycle_has_harvests">У позиции есть сборы. Можно изменить только площадь.</string>
+    <string name="cycle_has_sales">У позиции есть продажи. Можно изменить только площадь.</string>
     <string name="cycle_has_expenses">У позиции есть расходы. Можно изменить только площадь.</string>
     <string name="locked">Сбор завершён. Можно изменить только площадь.</string>
     <string name="blank_name">Введите название</string>

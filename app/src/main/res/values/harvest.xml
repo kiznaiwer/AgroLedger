@@ -16,6 +16,8 @@
     <string name="harvest_same_season">Выберите позицию в том же сезоне</string>
     <string name="harvest_duplicate">Этот сбор уже сохранён с другими данными. Проверьте журнал.</string>
     <string name="harvest_after">На выбранной позиции сбор уже завершён. Откройте её карточку и возобновите сбор или измените дату завершения.</string>
+    <string name="harvest_whole_kg">Укажите массу в целых килограммах.</string>
+    <string name="harvest_stock_shortage">После изменения сбора масса проданного урожая превысит массу собранного. Проверьте продажи этой позиции.</string>
     <string name="harvest_closed">Изменить данные сезона?</string>
     <string name="harvest_resume_save">Возобновить и сохранить</string>
     <string name="harvest_reopen_message">Сбор завершён %1$s. Новый сбор от %2$s позже этой даты. При сохранении уборка возобновится.</string>

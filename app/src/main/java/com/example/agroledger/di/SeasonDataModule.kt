@@ -7,6 +7,8 @@ import com.example.agroledger.data.local.MIGRATION_2_3
 import com.example.agroledger.data.local.MIGRATION_3_4
 import com.example.agroledger.data.local.MIGRATION_4_5
 import com.example.agroledger.data.repository.HarvestRepositoryImpl
+import com.example.agroledger.data.repository.SaleRepositoryImpl
+import com.example.agroledger.domain.repository.SaleRepository
 import com.example.agroledger.domain.repository.HarvestRepository
 import com.example.agroledger.data.local.catalogCallback
 import com.example.agroledger.data.repository.ExpenseCategoryRepositoryImpl
@@ -60,6 +62,9 @@ abstract class SeasonDataModule {
 
     @Binds
     abstract fun bindHarvestRepository(implementation: HarvestRepositoryImpl): HarvestRepository
+
+    @Binds
+    abstract fun bindSaleRepository(implementation: SaleRepositoryImpl): SaleRepository
 
     companion object {
         @Provides

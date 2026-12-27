@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.agroledger.data.local.AgroLedgerDatabase
+import com.example.agroledger.data.mapper.toEntity
 import com.example.agroledger.data.local.catalogCallback
 import com.example.agroledger.data.repository.*
 import com.example.agroledger.domain.model.ExpenseType
@@ -67,7 +68,8 @@ class OperationLayoutTest {
             cycles.create(cycle, season, crop.id, null, 10)
             val category = categories.observeCategories().first().first()
             expenses.create(ExpenseInput(id, cycle, category.id, ExpenseType.PRODUCTION, Long.MAX_VALUE, today))
-            harvests.create(HarvestInput(id, cycle, Long.MAX_VALUE, today))
+            val now = clock.instant()
+            db.harvestDao().insert(HarvestInput(id, cycle, Long.MAX_VALUE, today).toEntity(now, now))
         }
         compose.runOnUiThread {
             expense.start(ExpenseMode.EDIT, id)

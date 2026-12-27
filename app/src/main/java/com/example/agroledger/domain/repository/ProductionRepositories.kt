@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.Flow
 data class SeasonConfirmation(val seasonId: UUID, val status: SeasonStatus)
 
 enum class ProductionFailure {
+    HAS_SALES,
     NOT_FOUND, UUID_CONFLICT, DUPLICATE_NAME, DUPLICATE_CYCLE,
     SEASON_NOT_FOUND, CROP_NOT_FOUND, VARIETY_NOT_FOUND, WRONG_CROP, HARVEST_COMPLETED, HAS_EXPENSES, HAS_HARVESTS,
 }

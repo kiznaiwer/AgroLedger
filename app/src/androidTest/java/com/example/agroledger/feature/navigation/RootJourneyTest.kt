@@ -23,6 +23,7 @@ import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.agroledger.MainActivity
 import com.example.agroledger.data.local.AgroLedgerDatabase
+import com.example.agroledger.data.mapper.toEntity
 import com.example.agroledger.data.local.catalogCallback
 import com.example.agroledger.data.repository.*
 import com.example.agroledger.di.SeasonDataModule
@@ -378,7 +379,9 @@ class RootJourneyTest {
         val id = seed(costs = 1)
         val cost = runBlocking { expenses.observeBySeason(id).first().items.first().expense }
         runBlocking {
-            assertTrue(harvests.create(HarvestInput(cost.id, cost.cycleId, 1200, cost.date, "Копка")) is HarvestResult.Success)
+            val now = clock.instant()
+            db.harvestDao().insert(HarvestInput(cost.id, cost.cycleId, 1200, cost.date, "Копка").toEntity(now, now))
+            assertEquals(1200L, harvests.observeById(cost.id).first()!!.weightGrams)
         }
         selection.value = id
         see("Позиции: 1")
@@ -543,11 +546,15 @@ class RootJourneyTest {
         see("1,23")
         see("Позиция: Картофель · Без сорта")
         tap("Сохранить")
+        see("Укажите массу в целых килограммах.")
+        see("1,23")
+        type("Сколько собрали?", "123")
+        tap("Сохранить")
         selected("Обзор")
-        runBlocking { assertEquals(1230L, harvests.observeBySeason(season).first().items.single().harvest.weightGrams) }
+        runBlocking { assertEquals(123000L, harvests.observeBySeason(season).first().items.single().harvest.weightGrams) }
         tap("Журнал")
         see("Всего расходов: 2,05 BYN")
-        see("Всего урожая: 0,00123 т")
+        see("Всего урожая: 0,123 т")
     }
 
     private fun offset(): Float {
@@ -893,9 +900,11 @@ class RootJourneyTest {
         tap("Показать комментарий")
         see("Первая грядка")
         compose.runOnIdle { current(AnnotatedString("88")); old(AnnotatedString("77")) }
+        see("Эквивалент: 0,000001 т")
+        type("Сколько собрали?", "1")
         tap("Сохранить")
         see("Запись сохранена")
-        assertEquals(1L, savedHarvest(season).weightGrams)
+        assertEquals(1000L, savedHarvest(season).weightGrams)
         assertEquals("Первая грядка", savedHarvest(season).comment)
     }
 
@@ -913,9 +922,10 @@ class RootJourneyTest {
         compose.runOnIdle { set(AnnotatedString("12,345")); back() }
         dialog("Продолжить ввод")
         see("Эквивалент: 0,012345 т")
+        type("Сколько собрали?", "12")
         tap("Сохранить")
         see("Запись сохранена")
-        assertEquals(12345L, savedHarvest(season).weightGrams)
+        assertEquals(12000L, savedHarvest(season).weightGrams)
     }
 
     @Test fun sameFrameDirtyBackAndReopenedChoiceCalendarAndDiscardIgnoreOldActions() {
@@ -1030,7 +1040,9 @@ class RootJourneyTest {
         val season = seed(costs = 1)
         val cost = runBlocking { expenses.observeBySeason(season).first().items.first().expense }
         runBlocking {
-            assertTrue(harvests.create(HarvestInput(cost.id, cost.cycleId, 1200, cost.date, "Копка")) is HarvestResult.Success)
+            val now = clock.instant()
+            db.harvestDao().insert(HarvestInput(cost.id, cost.cycleId, 1200, cost.date, "Копка").toEntity(now, now))
+            assertEquals(1200L, harvests.observeById(cost.id).first()!!.weightGrams)
         }
         selection.value = season
         see("Позиции: 1")
@@ -1086,7 +1098,7 @@ class RootJourneyTest {
         }
         try {
             find(hasText("Сколько собрали?") and hasSetTextAction()).performScrollTo().performClick()
-                .performTextReplacement("1,234")
+                .performTextReplacement("1234")
             fun ime() = compose.runOnUiThread {
                 compose.activity.window.decorView.rootWindowInsets.isVisible(WindowInsets.Type.ime())
             }
@@ -1097,10 +1109,10 @@ class RootJourneyTest {
             save.assertIsDisplayed().assertIsEnabled()
             Espresso.pressBack()
             compose.waitUntil(10000) { !ime() }
-            see("Эквивалент: 0,001234 т")
+            see("Эквивалент: 1,234 т")
             tap("Сохранить")
             see("Запись сохранена")
-            assertEquals(1234L, savedHarvest(season).weightGrams)
+            assertEquals(1234000L, savedHarvest(season).weightGrams)
         } finally {
             compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
         }

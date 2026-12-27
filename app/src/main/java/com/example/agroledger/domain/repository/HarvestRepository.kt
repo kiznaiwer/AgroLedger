@@ -33,6 +33,7 @@ data class HarvestConfirmations(
 )
 
 enum class HarvestFailure {
+    WHOLE_KG_REQUIRED, STOCK_SHORTAGE,
     NOT_FOUND, UUID_CONFLICT, CYCLE_NOT_FOUND, SEASON_NOT_FOUND, CROSS_SEASON_MOVE, AFTER_COMPLETION,
 }
 

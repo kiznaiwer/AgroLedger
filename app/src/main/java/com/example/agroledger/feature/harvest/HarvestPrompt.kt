@@ -27,6 +27,8 @@ internal fun harvestError(result: HarvestResult<*>): Int = when (result) {
         HarvestFailure.SEASON_NOT_FOUND -> R.string.season_error_not_found
         HarvestFailure.CROSS_SEASON_MOVE -> R.string.harvest_same_season
         HarvestFailure.AFTER_COMPLETION -> R.string.harvest_after
+        HarvestFailure.WHOLE_KG_REQUIRED -> R.string.harvest_whole_kg
+        HarvestFailure.STOCK_SHORTAGE -> R.string.harvest_stock_shortage
     }
     is HarvestResult.Invalid -> when (result.error) {
         HarvestFieldError.NON_POSITIVE_WEIGHT -> R.string.harvest_positive

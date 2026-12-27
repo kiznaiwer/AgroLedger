@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.agroledger.data.local.AgroLedgerDatabase
+import com.example.agroledger.data.mapper.toEntity
 import com.example.agroledger.domain.model.ExpenseType
 import com.example.agroledger.domain.model.SeasonStatus.*
 import com.example.agroledger.domain.repository.*
@@ -68,6 +69,9 @@ class HarvestRepositoryTest {
 
     private fun <T> HarvestResult<T>.value() = (this as Success<T>).value
     private suspend fun position() = cycles.observeProductionCycleById(cycle).first()!!
+    private suspend fun historical(row: HarvestInput) {
+        db.harvestDao().insert(row.toEntity(instant, instant))
+    }
     private suspend fun finish(date: LocalDate?, approvals: HarvestConfirmations = HarvestConfirmations()) =
         cycles.setHarvestCompletedOn(cycle, date, approvals)
 
@@ -96,12 +100,12 @@ class HarvestRepositoryTest {
                 clock = Clock.fixed(instant.plusSeconds(5), zone)
                 assertEquals(created, repo.update(input).value())
                 val comment = "  Ввод\n" + "я".repeat(40000) + " "
-                val edit = input.copy(weightGrams = 42, comment = comment, date = yesterday)
+                val edit = input.copy(weightGrams = 2000, comment = comment, date = yesterday)
                 val changed = repo.update(edit).value()
-                assertEquals(created.copy(weightGrams = 42, comment = comment, date = yesterday,
+                assertEquals(created.copy(weightGrams = 2000, comment = comment, date = yesterday,
                     updatedAt = clock.instant()), changed)
                 assertEquals(changed, detail.receive()!!.harvest)
-                assertEquals(BigInteger.valueOf(42), repo.observeByCycle(cycle).first().totalGrams)
+                assertEquals(BigInteger.valueOf(2000), repo.observeByCycle(cycle).first().totalGrams)
                 assertEquals(Success(Unit), repo.delete(id))
                 assertNull(detail.receive())
                 assertNull(repo.observeById(id).first())
@@ -124,8 +128,8 @@ class HarvestRepositoryTest {
         }
         val a = input.copy(id = UUID(0, 1), weightGrams = Long.MAX_VALUE)
         val b = a.copy(id = UUID(0, 2))
-        repo.create(b).value()
-        repo.create(a).value()
+        historical(b)
+        historical(a)
         clock = Clock.fixed(instant.plusNanos(1), zone)
         val c = input.copy(cycleId = target)
         repo.create(c).value()
@@ -164,11 +168,14 @@ class HarvestRepositoryTest {
         assertEquals(Invalid(FUTURE_DATE), repo.create(input))
         assertEquals(Invalid(FUTURE_DATE), finish(today))
         clock = clock.withZone(zone)
-        val saved = repo.create(input.copy(weightGrams = 1)).value()
+        val gram = input.copy(weightGrams = 1)
+        historical(gram)
+        val saved = repo.create(gram).value()
+        assertEquals(1L, saved.weightGrams)
         assertEquals(Invalid(FUTURE_DATE), repo.update(input.copy(date = today.plusDays(1))))
         assertEquals(Invalid(NON_POSITIVE_WEIGHT), repo.update(input.copy(weightGrams = 0)))
         assertEquals(saved, repo.observeById(id).first())
-        assertEquals(today.minusYears(1), repo.update(input.copy(date = today.minusYears(1))).value().date)
+        assertEquals(today.minusYears(1), repo.update(gram.copy(date = today.minusYears(1))).value().date)
     }
 
     @Test
@@ -240,7 +247,7 @@ class HarvestRepositoryTest {
         finish(yesterday).value()
         val request = repo.create(late, HarvestConfirmations(reopen = stale)) as ReopenRequired
         assertEquals(yesterday, request.required.cycle.harvestCompletedOn)
-        assertTrue(repo.create(late.copy(weightGrams = 42), HarvestConfirmations(reopen = request.required))
+        assertTrue(repo.create(late.copy(weightGrams = 2000), HarvestConfirmations(reopen = request.required))
             is ReopenRequired)
         assertNull(repo.observeById(late.id).first())
         withTimeout(15000) {
@@ -325,7 +332,9 @@ class HarvestRepositoryTest {
         assertTrue(repo.observeByCycle(cycle).first().items.isEmpty())
         repo.update(first).value()
         val pending = repo.delete(id) as ZeroHarvestRequired
-        repo.update(first.copy(weightGrams = 5)).value()
+        val changed = db.harvestDao().findById(id)!!.copy(weightGrams = 5)
+        assertEquals(1, db.harvestDao().update(changed))
+        assertEquals(5L, repo.observeById(id).first()!!.weightGrams)
         val fresh = repo.delete(id, HarvestConfirmations(zero = pending.required)) as ZeroHarvestRequired
         repo.delete(id, HarvestConfirmations(zero = fresh.required)).value()
         assertNull(repo.observeById(id).first())
@@ -362,7 +371,9 @@ class HarvestRepositoryTest {
         repo.create(late, fresh).value()
         assertNull(position().harvestCompletedOn)
         repo.delete(late.id, fresh).value()
-        repo.update(first.copy(weightGrams = 42), fresh).value()
+        val historical = first.copy(weightGrams = 42)
+        assertEquals(1, db.harvestDao().update(historical.toEntity(instant, instant)))
+        assertEquals(42L, repo.update(historical.copy(comment = "Архив"), fresh).value().weightGrams)
         finish(early, fresh).value()
         finish(today, fresh).value()
         finish(null, fresh).value()
