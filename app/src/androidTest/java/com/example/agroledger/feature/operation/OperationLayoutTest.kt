@@ -148,8 +148,19 @@ class OperationLayoutTest {
             compose.onNodeWithText("Сохранить").performClick()
             compose.onNodeWithText(if (cost) "Сумма не может быть отрицательной" else "Введите массу больше нуля")
                 .performScrollTo().assertIsDisplayed()
+            if (!cost) {
+                compose.onNodeWithText("Эквивалент:", substring = true).assertDoesNotExist()
+                compose.onNodeWithText("Всего собрано после записи").assertDoesNotExist()
+            }
             compose.runOnIdle {
                 if (cost) expense.amount(Byn.format(Long.MAX_VALUE)) else harvest.mass(MassUnit.TONNE.format(Long.MAX_VALUE))
+            }
+            if (!cost) {
+                compose.onNodeWithText("Введите массу больше нуля").assertDoesNotExist()
+                compose.onNodeWithText("Эквивалент:", substring = true).performScrollTo().assertIsDisplayed()
+                val exact = formatMass(Long.MAX_VALUE)
+                compose.onNode(hasText(exact) or hasContentDescription(exact), useUnmergedTree = true)
+                    .performScrollTo().assertIsDisplayed()
             }
         }
     }

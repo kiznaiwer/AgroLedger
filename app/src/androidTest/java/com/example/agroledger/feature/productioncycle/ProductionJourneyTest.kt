@@ -599,7 +599,7 @@ class ProductionJourneyTest {
         tap("Без сорта")
         see("0 т")
         tap("Добавить урожай")
-        type("Сколько собрали?", "1,001")
+        type("Сколько собрали?", "1001")
         tap("т")
         compose.activityRule.scenario.onActivity {
             it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -607,7 +607,7 @@ class ProductionJourneyTest {
         compose.waitUntil(15000) {
             compose.activity.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         }
-        see("0,001001")
+        see("1,001")
         compose.activityRule.scenario.onActivity {
             it.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
@@ -616,7 +616,7 @@ class ProductionJourneyTest {
         }
         tap("Назад")
         dialog("Продолжить ввод")
-        see("0,001001")
+        see("1,001")
         val gate = CompletableDeferred<Unit>()
         compose.runOnIdle { pauseHarvest = gate }
         tap("Сохранить")
@@ -629,13 +629,13 @@ class ProductionJourneyTest {
             see("Новый сбор")
             compose.activityRule.scenario.recreate()
             find(hasText("Сохранение…")).assertIsNotEnabled()
-            see("0,001001")
+            see("1,001")
             assertEquals(1, harvestAttempts)
         } finally {
             gate.complete(Unit)
         }
-        see("0,001001 т")
-        assertEquals(1001L, snapshot(id).harvests.items.single().harvest.weightGrams)
+        see("1,001 т")
+        assertEquals(1_001_000L, snapshot(id).harvests.items.single().harvest.weightGrams)
         tap("Управление выращиванием")
         tap("Изменить данные выращивания")
         see("У культуры есть сборы. Можно изменить только площадь.")
@@ -652,7 +652,7 @@ class ProductionJourneyTest {
             find(hasText("Назад")).assertIsNotEnabled()
             Espresso.pressBack()
             compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
-            see("0,001001 т")
+            see("1,001 т")
             assertEquals(null, snapshot(id).harvestCompletedOn)
         } finally {
             finish.complete(Unit)

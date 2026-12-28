@@ -100,21 +100,35 @@ data class HarvestFormState(
     val dateError: Int? = null,
     val error: Int? = null,
 ) {
+    private val confirmedOriginal = context.data?.let { data ->
+        data.existing?.harvest?.takeIf {
+            !conflict && draft?.mode == HarvestMode.EDIT && it.id == draft.id && data.version == draft.baseVersion
+        }
+    }
+
+    internal val massInput = draft?.let { d ->
+        val manual = ManualMass.parse(d.mass, d.unit)
+        // Only the exact text of this saved revision may retain sub-kilogram precision.
+        if (manual is MassInput.Invalid && manual.error == MassError.PRECISION &&
+            confirmedOriginal != null && d.mass == d.unit.format(confirmedOriginal.weightGrams)) {
+            MassInput.Valid(confirmedOriginal.weightGrams)
+        } else manual
+    }
+
     val previewGrams: java.math.BigInteger?
         get() {
             val d = draft ?: return null
             val data = context.data ?: return null
             if (conflict || finished || writing || !data.valid(d)) return null
             val target = d.target ?: return null
-            val input = d.unit.parse(d.mass) as? MassInput.Valid ?: return null
+            val input = massInput as? MassInput.Valid ?: return null
             val snapshot = preview?.data?.takeIf { it.cycleId == target.cycle } ?: return null
             val list = snapshot.harvests
             if (list.items.any { it.seasonId != d.season || it.harvest.cycleId != target.cycle ||
                     it.cropId != target.crop || it.varietyId != target.variety }) return null
             val saved = list.items.singleOrNull { it.harvest.id == d.id }?.harvest
             val old = if (d.mode == HarvestMode.EDIT) {
-                val original = data.existing?.harvest ?: return null
-                if (original.id != d.id || data.version != d.baseVersion) return null
+                val original = confirmedOriginal ?: return null
                 if (original.cycleId == target.cycle) {
                     if (saved != original) return null
                     original.weightGrams
@@ -318,7 +332,7 @@ class HarvestFormViewModel @Inject constructor(
         val d = s.draft ?: return
         if (!s.idle || d.unit == unit) return
         if (d.mass.isEmpty()) return change { it.copy(unit = unit) }
-        when (val parsed = d.unit.parse(d.mass)) {
+        when (val parsed = s.massInput ?: return) {
             is MassInput.Valid -> change { it.copy(unit = unit, mass = unit.format(parsed.grams)) }
             is MassInput.Invalid -> ui.value = s.copy(massError = parsed.error, pending = null)
         }
@@ -357,7 +371,7 @@ class HarvestFormViewModel @Inject constructor(
         val s = ui.value
         val d = s.draft ?: return
         if (!s.ready) return
-        val mass = d.unit.parse(d.mass)
+        val mass = s.massInput
         val target = d.target
         if (mass !is MassInput.Valid || target == null) {
             ui.value = s.copy(massError = (mass as? MassInput.Invalid)?.error,

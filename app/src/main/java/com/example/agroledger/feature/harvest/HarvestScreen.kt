@@ -114,9 +114,11 @@ private fun HarvestFields(
     Text(str(R.string.op_fields), style = MaterialTheme.typography.bodyMedium)
     key(s.massSession) {
         QuantityInput(d.mass, R.string.harvest_mass, str(d.unit.label), enabled, when (s.massError) {
-            MassError.EMPTY, MassError.NEGATIVE, MassError.ZERO -> R.string.harvest_positive
-            MassError.FORMAT -> R.string.harvest_format
-            MassError.PRECISION -> R.string.harvest_precision
+            MassError.EMPTY -> R.string.harvest_empty
+            MassError.NEGATIVE -> R.string.harvest_negative
+            MassError.ZERO -> R.string.harvest_positive
+            MassError.FORMAT -> if (d.unit == MassUnit.KILOGRAM) R.string.harvest_format_kg else R.string.harvest_format_t
+            MassError.PRECISION -> if (d.unit == MassUnit.KILOGRAM) R.string.harvest_whole_kg else R.string.harvest_precision_t
             MassError.OVERFLOW -> R.string.harvest_overflow
             null -> null
         }) { if (ready()) vm.mass(s.massSession, d.unit, it) }
@@ -128,8 +130,9 @@ private fun HarvestFields(
                 label = { Text(str(unit.label)) })
         }
     }
-    EquivalentHint(d.mass, d.unit)
-    if (d.unit.parse(d.mass) is MassInput.Valid && !s.conflict && data.valid(d) && !s.writing) {
+    val validMass = s.massInput is MassInput.Valid
+    if (validMass) EquivalentHint(d.mass, d.unit)
+    if (validMass && !s.conflict && data.valid(d) && !s.writing) {
         when {
             s.preview?.failed == true -> Retry({
                 if (ready() && vm.state.value.preview === s.preview) vm.retryPreview()

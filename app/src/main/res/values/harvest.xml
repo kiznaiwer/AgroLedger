@@ -7,9 +7,12 @@
     <string name="harvest_date">Дата сбора</string>
     <string name="harvest_comment">Добавить комментарий</string>
     <string name="harvest_move">Перенести на другую позицию</string>
+    <string name="harvest_empty">Укажите массу сбора</string>
+    <string name="harvest_negative">Масса не может быть отрицательной</string>
     <string name="harvest_positive">Введите массу больше нуля</string>
-    <string name="harvest_format">Введите число, например 2,5</string>
-    <string name="harvest_precision">После запятой допустимо до 3 цифр в кг и до 6 в т</string>
+    <string name="harvest_format_kg">Введите целое число килограммов, например 12</string>
+    <string name="harvest_format_t">Введите массу в тоннах, например 2,5</string>
+    <string name="harvest_precision_t">В тоннах укажите не более трёх знаков после запятой.</string>
     <string name="harvest_overflow">Слишком большая масса. Проверьте число и единицу измерения.</string>
     <string name="harvest_future">Выберите сегодняшнюю или более раннюю дату</string>
     <string name="harvest_before">Дата завершения не может быть раньше последнего сбора</string>
