@@ -6,6 +6,7 @@ import com.example.agroledger.domain.repository.*
 import com.example.agroledger.domain.validation.HarvestFieldError
 import com.example.agroledger.feature.expense.ExpenseFake
 import com.example.agroledger.feature.harvest.HarvestFake
+import com.example.agroledger.feature.sale.SaleFake
 import java.io.IOException
 import java.time.*
 import java.util.UUID
@@ -56,7 +57,8 @@ class DetailsViewModelTest {
             it
         }
     }
-    private val vm = DetailsViewModel(cycles, ExpenseFake(), harvests) { clock }
+    private val sales = SaleFake()
+    private val vm = DetailsViewModel(cycles, ExpenseFake(), harvests, sales) { clock }
     private val state get() = vm.state.value
     private val dialog get() = requireNotNull(state.dialog)
 
@@ -75,6 +77,54 @@ class DetailsViewModelTest {
     private fun send() {
         vm.confirm(dialog)
         dispatcher.scheduler.runCurrent()
+    }
+
+    @Test fun saleStockIsExactAndTiedToOwnerAndCurrentButton() = runTest(dispatcher) {
+        assertNull(state.stock.data)
+        assertFalse(state.stock.loading)
+        assertFalse(state.sellable)
+        val huge = Long.MAX_VALUE.toBigInteger() + 1.toBigInteger()
+        sales.stock.value = mapOf(row.id to huge)
+        runCurrent()
+        val old = state
+        assertEquals(huge, old.stock.data)
+        assertTrue(vm.canSell(row.id, old))
+        vm.begin(state.source!!)
+        assertFalse(vm.canSell(row.id, state))
+        vm.cancel(dialog)
+        assertFalse(vm.canSell(row.id, old))
+        sales.stock.value = mapOf(row.id to 0.toBigInteger())
+        runCurrent()
+        assertFalse(state.sellable)
+        sales.stock.value = mapOf(row.id to huge)
+        runCurrent()
+        assertTrue(state.sellable)
+        assertFalse(vm.canSell(row.id, old))
+        val other = randomUUID()
+        vm.load(other)
+        assertTrue(state.stock.loading)
+        assertNull(state.stock.data)
+        runCurrent()
+        assertEquals(setOf(other), sales.requests.last())
+        assertFalse(state.sellable)
+        assertFalse(vm.canSell(row.id, old))
+    }
+
+    @Test fun saleStockFailureAndRetryLeaveCardActive() = runTest(dispatcher) {
+        sales.balances = { flow { throw IOException() } }
+        vm.retryStock(state)
+        runCurrent()
+        val failed = state
+        assertTrue(failed.stock.failed)
+        assertTrue(vm.canNavigate(row.id))
+        assertNotNull(failed.source)
+        sales.balances = { flowOf(mapOf(row.id to 1.toBigInteger())) }
+        vm.retryStock(failed)
+        vm.retryStock(failed)
+        runCurrent()
+        assertEquals(3, sales.requests.size)
+        assertTrue(vm.canSell(row.id, state))
+        assertFalse(vm.canSell(row.id, failed))
     }
 
     @Test fun oneSnapshotDeterminesBothTotalAndCompletionEvenWhenDetailsLag() = runTest(dispatcher) {

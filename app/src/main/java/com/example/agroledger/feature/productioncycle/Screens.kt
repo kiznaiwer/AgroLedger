@@ -125,6 +125,7 @@ internal fun DetailsScreen(
     back: () -> Unit, open: (CultureSection) -> Unit, edit: () -> Unit,
     createExpense: () -> Unit,
     createHarvest: () -> Unit,
+    createSale: () -> Unit,
 ) {
     LaunchedEffect(id) { vm.load(id) }
     val observed by vm.state.collectAsStateWithLifecycle()
@@ -165,6 +166,16 @@ internal fun DetailsScreen(
                                         FilledTonalButton({ if (ready()) createExpense() }, enabled = enabled) {
                                             Text(str(R.string.add_expense))
                                         }
+                                        Button({ if (ready() && vm.canSell(id, s)) createSale() },
+                                            Modifier.heightIn(min = Spacing.touchTarget), enabled = s.sellable) {
+                                            Text(str(R.string.sale_sell))
+                                        }
+                                    }
+                                    when {
+                                        s.stock.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                                        s.stock.data == null -> Retry({ if (ready()) vm.retryStock(s) },
+                                            if (s.stock.failed) R.string.sale_stock_error else R.string.sale_stock_missing)
+                                        s.stock.data.signum() <= 0 -> Text(str(R.string.sale_no_stock))
                                     }
                                     for (target in CultureSection.entries.drop(1)) {
                                         OutlinedButton({ if (ready()) open(target) }, Modifier.fillMaxWidth(), enabled = enabled) {

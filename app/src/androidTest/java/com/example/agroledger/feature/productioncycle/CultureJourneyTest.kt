@@ -65,6 +65,7 @@ class CultureJourneyTest {
         override suspend fun selectSeason(id: UUID) = error("No automatic choice")
     }
     @BindValue @JvmField val clock: Clock = Clock.systemDefaultZone()
+    @BindValue @JvmField val sales: SaleRepository = SaleRepositoryImpl(db) { clock }
     @BindValue @JvmField val seasons: SeasonRepository = SeasonRepositoryImpl(db)
     @BindValue @JvmField val crops: CropRepository = CropRepositoryImpl(db)
     @BindValue @JvmField val varieties: VarietyRepository = VarietyRepositoryImpl(db)

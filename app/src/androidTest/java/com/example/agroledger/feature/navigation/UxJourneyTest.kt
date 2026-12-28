@@ -100,6 +100,7 @@ class UxJourneyTest {
         }
     }
     @BindValue @JvmField val clock: Clock = Clock.systemDefaultZone()
+    @BindValue @JvmField val sales: SaleRepository = SaleRepositoryImpl(db) { clock }
     @BindValue @JvmField val seasons: SeasonRepository = SeasonRepositoryImpl(db)
     private var failCatalog = false
     private val realCrops = CropRepositoryImpl(db)

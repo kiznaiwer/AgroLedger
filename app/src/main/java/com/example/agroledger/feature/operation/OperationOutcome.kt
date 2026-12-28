@@ -3,6 +3,7 @@ package com.example.agroledger.feature.operation
 import com.example.agroledger.domain.model.ExpenseType
 import com.example.agroledger.domain.repository.ExpenseInput
 import com.example.agroledger.domain.repository.HarvestInput
+import com.example.agroledger.feature.sale.SaleOutcome
 import java.io.Serializable
 import java.time.LocalDate
 import java.security.MessageDigest
@@ -13,6 +14,8 @@ import java.util.UUID
 sealed interface OperationOutcome : Serializable {
     data object Exit : OperationOutcome
     data object Deleted : OperationOutcome
+    sealed interface Recorded : OperationOutcome
+    data class SaleSaved(val sale: SaleOutcome.Completed) : Recorded
     data class Saved(
         val id: UUID,
         val season: UUID,
@@ -23,7 +26,7 @@ sealed interface OperationOutcome : Serializable {
         val type: ExpenseType? = null,
         private val quantity: Long? = null,
         private val commentDigest: String? = null,
-    ) : OperationOutcome {
+    ) : Recorded {
         constructor(season: UUID, input: ExpenseInput) :
             this(input.id, season, input.cycleId, input.date, Kind.Expense, input.categoryId, input.type,
                 input.amountKopecks, digest(input.comment))

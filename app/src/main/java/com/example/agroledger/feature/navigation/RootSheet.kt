@@ -17,12 +17,13 @@ import androidx.navigation3.runtime.NavKey
 import com.example.agroledger.R
 import com.example.agroledger.feature.expense.ExpenseMode
 import com.example.agroledger.feature.harvest.HarvestMode
+import com.example.agroledger.feature.sale.SaleMode
 import com.example.agroledger.ui.theme.Spacing
 import kotlinx.coroutines.flow.first
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RootSheet(panel: Panel, dismiss: () -> Unit, choose: (NavKey) -> Unit) {
+internal fun RootSheet(panel: Panel, localActions: Boolean, dismiss: () -> Unit, choose: (NavKey) -> Unit) {
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val season = panel.seasonId
     val actions = if (season == null) listOf(
@@ -33,12 +34,16 @@ internal fun RootSheet(panel: Panel, dismiss: () -> Unit, choose: (NavKey) -> Un
     ) else listOf(
         R.string.journal_expense to ExpenseRoute(ExpenseMode.SEASON, season.toString()),
         R.string.journal_harvest to HarvestRoute(HarvestMode.SEASON, season.toString()),
+        (if (panel.mode == null) R.string.sale_action else R.string.sale_add) to
+            SaleFormRoute(SaleMode.SEASON, season.toString()),
     )
+    fun enabled(route: NavKey) = season == null || localActions || route is SaleFormRoute
+    val start = actions.indexOfFirst { enabled(it.second) }
     ModalBottomSheet(onDismissRequest = dismiss, sheetState = state) {
         val first = remember { FocusRequester() }
         val last = remember { FocusRequester() }
         val window = LocalWindowInfo.current
-        LaunchedEffect(state) {
+        LaunchedEffect(state, start) {
             snapshotFlow { window.isWindowFocused && state.isVisible }.first { it }
             first.requestFocus()
         }
@@ -47,9 +52,11 @@ internal fun RootSheet(panel: Panel, dismiss: () -> Unit, choose: (NavKey) -> Un
             Text(str(if (season == null) R.string.nav_menu else R.string.journal_choose),
                 Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
             actions.forEachIndexed { index, (label, route) ->
-                val focus = if (index == 0) Modifier.focusProperties { previous = last }.focusRequester(first)
+                val focus = if (index == start) Modifier.focusProperties { previous = last }.focusRequester(first)
                     else Modifier
-                FilledTonalButton({ choose(route) }, Modifier.fillMaxWidth().then(focus)) { Text(str(label)) }
+                FilledTonalButton({ if (enabled(route)) choose(route) },
+                    Modifier.fillMaxWidth().heightIn(min = Spacing.touchTarget).then(focus),
+                    enabled = enabled(route)) { Text(str(label)) }
             }
             TextButton(dismiss, Modifier.fillMaxWidth().focusProperties { next = first }.focusRequester(last)) {
                 Text(str(R.string.season_cancel))

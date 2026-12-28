@@ -178,7 +178,7 @@ class CultureLayoutTest {
         }
         val form = CycleFormViewModel(cycles, seasons, crops, VarietyRepositoryImpl(db),
             expenses, harvests, SavedStateHandle())
-        val details = DetailsViewModel(cycles, expenses, harvests) { clock }
+        val details = DetailsViewModel(cycles, expenses, harvests, SaleRepositoryImpl(db) { clock }) { clock }
         val page = mutableStateOf<CultureSection?>(null)
         try {
             compose.runOnUiThread {
@@ -198,7 +198,7 @@ class CultureLayoutTest {
                 val screen = page.value
                 if (screen == null) FormScreen(form, Mode.EDIT, id, { true }) {}
                 else key(screen) {
-                    DetailsScreen(details, id, screen, { true }, {}, {}, {}, {}, {})
+                    DetailsScreen(details, id, screen, { true }, {}, {}, {}, {}, {}, {})
                 }
             }) { _, _ ->
                 compose.runOnIdle { page.value = null }
@@ -213,7 +213,7 @@ class CultureLayoutTest {
                 for (screen in listOf(CultureSection.Card, CultureSection.Manage)) {
                     compose.runOnIdle { page.value = screen }
                     val labels = if (screen == CultureSection.Card) listOf("Добавить урожай", "Добавить расход",
-                        "Финансы", "История", "Управление выращиванием")
+                        "Продать", "Финансы", "История", "Управление выращиванием")
                         else listOf("Изменить данные выращивания", "Завершить сбор")
                     for (label in labels) {
                         compose.onNode(hasText(label) and hasClickAction()).performScrollTo()

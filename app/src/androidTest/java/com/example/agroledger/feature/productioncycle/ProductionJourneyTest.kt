@@ -37,6 +37,8 @@ import com.example.agroledger.domain.repository.SeasonConfirmation
 import com.example.agroledger.domain.repository.ExpenseRepository
 import com.example.agroledger.domain.repository.ExpenseCategoryRepository
 import com.example.agroledger.data.repository.HarvestRepositoryImpl
+import com.example.agroledger.data.repository.SaleRepositoryImpl
+import com.example.agroledger.domain.repository.SaleRepository
 import com.example.agroledger.domain.model.Harvest
 import com.example.agroledger.domain.model.ProductionCycle
 import com.example.agroledger.domain.repository.HarvestConfirmations
@@ -85,6 +87,7 @@ class ProductionJourneyTest {
     private val started = CompletableDeferred<UUID>()
 
     @BindValue @JvmField val clock: Clock = Clock.systemDefaultZone()
+    @BindValue @JvmField val sales: SaleRepository = SaleRepositoryImpl(db) { clock }
     @BindValue @JvmField val categories: ExpenseCategoryRepository = ExpenseCategoryRepositoryImpl(db)
     private val realExpenses = ExpenseRepositoryImpl(db) { clock }
     private var pauseExpense: CompletableDeferred<Unit>? = null

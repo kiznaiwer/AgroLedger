@@ -8,6 +8,7 @@ import com.example.agroledger.domain.repository.*
 import com.example.agroledger.feature.harvest.accept
 import com.example.agroledger.feature.harvest.harvestError
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.math.BigInteger
 import java.time.Clock
 import java.time.LocalDate
 import java.util.UUID
@@ -15,6 +16,7 @@ import javax.inject.Inject
 import javax.inject.Provider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -44,10 +46,14 @@ internal data class DetailsState(
     val position: Read<ProductionCycleDetails?> = Read(),
     val snapshot: Read<CycleHarvestSnapshot?> = Read(),
     val expenses: Read<ExpenseList> = Read(),
+    val stock: Read<BigInteger?> = Read(),
     val dialog: CompletionDialog? = null,
     val writing: Boolean = false,
     val conflict: Boolean = false,
 ) {
+    val sellable get() = position.data?.cycle?.id == owner && owner != null &&
+        stock.data?.signum() == 1 && !writing && dialog == null
+
     val source: CompletionSource? get() {
         val cycle = position.data?.cycle ?: return null
         val current = snapshot.data ?: return null
@@ -61,11 +67,33 @@ class DetailsViewModel @Inject constructor(
     private val cycles: ProductionCycleRepository,
     private val expenses: ExpenseRepository,
     private val harvests: HarvestRepository,
+    private val sales: SaleRepository,
     private val clocks: Provider<Clock>,
 ) : ViewModel() {
     private val current = MutableStateFlow(DetailsState())
     internal val state = current.asStateFlow()
     private var reading: Job? = null
+    private var stockJob: Job? = null
+
+    internal fun canSell(id: UUID, shown: DetailsState) =
+        current.value === shown && shown.owner == id && shown.sellable
+
+    internal fun retryStock(shown: DetailsState) {
+        val id = shown.owner ?: return
+        if (current.value === shown && canNavigate(id) && !shown.stock.loading && shown.stock.data == null) {
+            watchStock(id)
+        }
+    }
+
+    private fun watchStock(id: UUID) {
+        stockJob?.cancel()
+        current.update { it.copy(stock = Read()) }
+        stockJob = viewModelScope.launch {
+            read { sales.observeStock(setOf(id)).map { it[id] } }.collect { result ->
+                if (isActive && current.value.owner == id) current.update { it.copy(stock = result) }
+            }
+        }
+    }
 
     fun canNavigate(id: UUID): Boolean = with(current.value) {
         (owner == null || owner == id) && !writing && dialog == null
@@ -79,6 +107,7 @@ class DetailsViewModel @Inject constructor(
     private fun subscribe(id: UUID, conflict: Boolean = false) {
         reading?.cancel()
         current.value = DetailsState(owner = id, conflict = conflict)
+        watchStock(id)
         reading = viewModelScope.launch {
             combine(
                 read { cycles.observeDetailsById(id) },

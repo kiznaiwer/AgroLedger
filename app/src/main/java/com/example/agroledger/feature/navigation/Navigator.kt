@@ -9,9 +9,19 @@ import com.example.agroledger.feature.productioncycle.Overview
 import kotlinx.coroutines.flow.StateFlow
 import androidx.navigation3.runtime.NavKey
 import com.example.agroledger.feature.expense.JournalMode
+import com.example.agroledger.feature.sale.SaleOperation
+import com.example.agroledger.feature.sale.SaleOutcome
 import java.util.UUID
 
 internal enum class Section { Overview, Crops, Journal, Analytics }
+
+internal fun SaleOutcome.operation(): OperationOutcome = when (this) {
+    SaleOutcome.Exit -> OperationOutcome.Exit
+    is SaleOutcome.Completed -> when (operation) {
+        SaleOperation.DELETED -> OperationOutcome.Deleted
+        SaleOperation.CREATED, SaleOperation.UPDATED -> OperationOutcome.SaleSaved(this)
+    }
+}
 
 // Identities, including a new identity for A -> B -> A, belong to this composition only.
 internal class RootOwner(val section: Section) {
@@ -47,7 +57,7 @@ internal class Navigator(
     fun complete(owner: EntryOwner, model: ViewModel, outcome: OperationOutcome) {
         if (!active(owner) || owner.model !== model || stack.size <= 1) return
         pop(owner, model)
-        if (outcome is OperationOutcome.Saved) {
+        if (outcome is OperationOutcome.Recorded) {
             notice = SaveNotice(if (stack.last() === Home) root else stack.last(), outcome)
         }
     }
@@ -85,7 +95,7 @@ internal class Navigator(
     }
 
     fun open(owner: RootOwner, route: NavKey, from: Panel? = null) {
-        if (!active(owner) || panel !== from) return
+        if (!active(owner) || panel !== from || (route is SaleFormRoute && route.owner.canonicalId() == null)) return
         panel = null
         notice = null
         root = RootOwner(owner.section)
@@ -106,6 +116,7 @@ internal class Navigator(
         owners[owner.visit.id] === owner
 
     fun open(owner: EntryOwner, route: NavKey) {
+        if (route is SaleFormRoute && route.owner.canonicalId() == null) return
         if (active(owner) && route != owner.visit.route) {
             notice = null
             owner.leave()

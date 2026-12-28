@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.agroledger.feature.operation.FormLayer
+import com.example.agroledger.feature.operation.OperationOutcome
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,6 +31,9 @@ import com.example.agroledger.feature.crop.CatalogScreen
 import com.example.agroledger.feature.crop.CatalogViewModel
 import com.example.agroledger.feature.expense.*
 import com.example.agroledger.feature.harvest.*
+import com.example.agroledger.feature.sale.SaleMode
+import com.example.agroledger.feature.sale.SaleFormViewModel
+import com.example.agroledger.feature.sale.SaleScreen
 import com.example.agroledger.feature.productioncycle.*
 import com.example.agroledger.feature.season.SeasonScreen
 import com.example.agroledger.feature.season.SeasonViewModel
@@ -39,6 +43,7 @@ import kotlinx.serialization.Serializable
 @Serializable data object Operations : NavKey
 @Serializable data object Categories : NavKey
 @Serializable data class HarvestRoute(val mode: HarvestMode, val owner: String) : NavKey
+@Serializable internal data class SaleFormRoute(val mode: SaleMode, val owner: String) : NavKey
 @Serializable data class ExpenseRoute(val mode: ExpenseMode, val owner: String) : NavKey
 @Serializable data object Home : NavKey
 @Serializable data object Seasons : NavKey
@@ -91,8 +96,16 @@ private fun Navigator.bind(visit: Visit, model: ViewModel?, back: (EntryOwner) -
     return owner
 }
 
-private fun String.canonicalId() = runCatching { UUID.fromString(this) }.getOrNull()
+internal fun String.canonicalId() = runCatching { UUID.fromString(this) }.getOrNull()
     ?.takeIf { it.toString() == this }
+
+@Composable
+private fun Navigator.workingSeason(): UUID? {
+    val rootState = overview
+    // On restoration the root entry may not have been composed yet.
+    return if (rootState != null) rootState.collectAsStateWithLifecycle().value.season?.id
+    else hiltViewModel<SeasonViewModel>().uiState.collectAsStateWithLifecycle().value.selectedSeasonId
+}
 
 @Composable
 private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
@@ -105,6 +118,7 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
         is Varieties -> route.cropId
         is ExpenseRoute -> route.owner
         is HarvestRoute -> route.owner
+        is SaleFormRoute -> route.owner
         else -> null
     }
     val id = raw?.canonicalId()
@@ -159,8 +173,9 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
             }
             val vm = hiltViewModel<DetailsViewModel>()
             val owner = nav.bind(visit, vm) { if (vm.canNavigate(id)) nav.pop(it) }
+            val interaction = owner.interaction
             fun navigate(target: NavKey) {
-                if (vm.canNavigate(id)) nav.open(owner, target)
+                if (owner.interaction === interaction && vm.canNavigate(id)) nav.open(owner, target)
             }
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f)) {
@@ -168,16 +183,30 @@ private fun Destination(nav: Navigator, visit: Visit, theme: ThemeViewModel) {
                         { nav.active(owner) }, owner.back, { navigate(CulturePage(id.toString(), it)) },
                         { navigate(Edit(id.toString())) },
                         { navigate(ExpenseRoute(ExpenseMode.CYCLE, id.toString())) },
-                        { navigate(HarvestRoute(HarvestMode.CYCLE, id.toString())) })
+                        { navigate(HarvestRoute(HarvestMode.CYCLE, id.toString())) },
+                        { navigate(SaleFormRoute(SaleMode.CYCLE, id.toString())) })
                 }
                 nav.notice?.takeIf { it.source === visit }?.let { notice ->
-                    val summary = nav.overview?.collectAsStateWithLifecycle()?.value
+                    val season = if (notice.saved is OperationOutcome.SaleSaved) nav.workingSeason()
+                        else nav.overview?.collectAsStateWithLifecycle()?.value?.season?.id
                     Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal +
                         WindowInsetsSides.Bottom)).imePadding().padding(horizontal = 16.dp)) {
-                        SavedMessage(nav, notice, notice.reason(summary?.season?.id, cycle = id),
+                        SavedMessage(nav, notice, notice.reason(season, cycle = id),
                             { nav.active(owner) && vm.canNavigate(id) }, { navigate(it) })
                     }
                 }
+            }
+        }
+        is SaleFormRoute -> {
+            val vm = hiltViewModel<SaleFormViewModel>()
+            val layer = remember(vm) { FormLayer() }
+            val owner = nav.bind(visit, vm) {
+                if (nav.active(it) && !vm.state.value.writing && !layer.close()) vm.leave()
+            }
+            val working = nav.workingSeason()
+            SaleScreen(vm, route.mode, requireNotNull(id), working, layer, { nav.active(owner) }, owner.back) {
+                val state = vm.state.value
+                if (!state.writing) state.outcome?.let { nav.complete(owner, vm, it.operation()) }
             }
         }
         is HarvestRoute -> {

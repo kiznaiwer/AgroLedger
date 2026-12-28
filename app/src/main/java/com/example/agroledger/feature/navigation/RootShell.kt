@@ -31,12 +31,17 @@ import com.example.agroledger.feature.productioncycle.*
 import com.example.agroledger.ui.theme.Spacing
 import kotlinx.coroutines.flow.first
 
-private fun Panel.valid(summary: Overview, journal: JournalState): Boolean {
+internal fun Panel.valid(summary: Overview, journal: JournalState): Boolean {
     if (seasonId == null) return true
-    if (summary.season?.id != seasonId || summary.positions.data.isNullOrEmpty()) return false
+    if (summary.season?.id != seasonId || summary.positions.data == null ||
+        summary.positions.loading || summary.positions.failed || journal.editing != null) return false
     return mode == null || (journal.season?.id == seasonId && journal.mode == mode &&
-        !journal.failed && !journal.loading && journal.positions.isNotEmpty())
+        !journal.failed && !journal.loading)
 }
+
+internal fun Panel.localActions(summary: Overview, journal: JournalState) =
+    valid(summary, journal) && !summary.positions.data.isNullOrEmpty() &&
+        (mode == null || journal.positions.isNotEmpty())
 
 // A requester can be attached again after its original button leaves composition.
 private class PanelOrigin(val panel: Panel, val target: FocusRequester, val attachment: Any)
@@ -198,7 +203,7 @@ internal fun RootShell(
                                 }, enabled = summary.positions.data != null && season != null) { Text(str(R.string.add_crop)) }
                             } else {
                                 Button({
-                                    if (available() && operation != null && (!log || filters?.current(state) == true) &&
+                                    if (available() && latest === session && operation != null && (!log || filters?.current(state) == true) &&
                                         operation.valid(overview.state.value, journal.state.value)) {
                                         show(Panel(operation.seasonId, operation.mode), add)
                                     }
@@ -334,9 +339,13 @@ internal fun RootShell(
             close(panel)
         }
         if (panel.valid(summary, state)) {
-            RootSheet(panel, { dismiss() }) { route ->
-                if (panel.valid(overview.state.value, journal.state.value)) nav.open(owner, route, panel)
-                else dismiss()
+            RootSheet(panel, panel.localActions(summary, state), { dismiss() }) { route ->
+                val live = overview.state.value
+                val logState = journal.state.value
+                if (!panel.valid(live, logState)) dismiss()
+                else if (panel.seasonId == null || route is SaleFormRoute || panel.localActions(live, logState)) {
+                    nav.open(owner, route, panel)
+                }
             }
         } else LaunchedEffect(panel) { dismiss() }
     }
@@ -349,7 +358,7 @@ internal fun RootShell(
             attached[source.target] === source.attachment && available()
         snapshotFlow { window.isWindowFocused || !current() }.first { it }
         if (restore !== request) return@LaunchedEffect
-        val allowed = source.target !== add || operation?.valid(overview.state.value, journal.state.value) == true
+        val allowed = source.target !== add || source.panel.valid(overview.state.value, journal.state.value)
         val returnFocus = window.isWindowFocused && current() && allowed
         restore = null
         if (returnFocus) source.target.requestFocus()

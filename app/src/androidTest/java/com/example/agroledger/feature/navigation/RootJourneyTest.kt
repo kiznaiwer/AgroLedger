@@ -10,6 +10,13 @@ import kotlinx.coroutines.cancelAndJoin
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.view.WindowInsets
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.WindowInsetsAnimation
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.unit.toSize
 import androidx.activity.BackEventCompat
 import android.view.KeyEvent
 import androidx.compose.ui.text.AnnotatedString
@@ -61,7 +68,23 @@ class RootJourneyTest {
         override val selectedSeasonId = selection
         override suspend fun selectSeason(id: UUID) { selection.value = id }
     }
-    @BindValue @JvmField val clock: Clock = Clock.systemDefaultZone()
+    @BindValue @JvmField val clock: Clock =
+        Clock.fixed(java.time.Instant.parse("2026-06-15T12:00:00Z"), java.time.ZoneOffset.UTC)
+    private val realSales = SaleRepositoryImpl(db) { clock }
+    @Volatile private var failSaleStock = false
+    @Volatile private var saleGate: CompletableDeferred<Unit>? = null
+    private val saleCalls = java.util.concurrent.CopyOnWriteArrayList<SaleInput>()
+    @BindValue @JvmField val sales: SaleRepository = object : SaleRepository by realSales {
+        override fun observeStock(cycleIds: Set<UUID>) = if (failSaleStock) kotlinx.coroutines.flow.flow<Nothing> {
+            throw java.io.IOException()
+        } else realSales.observeStock(cycleIds)
+
+        override suspend fun create(input: SaleInput, consent: SaleConsent?): SaleResult<SaleVersion> {
+            saleCalls += input
+            saleGate?.await()
+            return realSales.create(input, consent)
+        }
+    }
     @BindValue @JvmField val seasons: SeasonRepository = SeasonRepositoryImpl(db)
     @BindValue @JvmField val crops: CropRepository = CropRepositoryImpl(db)
     @BindValue @JvmField val varieties: VarietyRepository = VarietyRepositoryImpl(db)
@@ -456,9 +479,14 @@ class RootJourneyTest {
         val empty = seed("Пустой", 0)
         see("Сезон не выбран")
         assertNull(selection.value)
+        find(action).assertIsNotEnabled()
         selection.value = empty
         see("Позиции: 0")
-        find(action).assertIsNotEnabled()
+        find(action and isEnabled()).performClick()
+        find(button("Расход")).assertIsNotEnabled()
+        find(button("Урожай")).assertIsNotEnabled()
+        find(button("Продажа")).assertIsEnabled()
+        tap("Отмена")
         tap("Добавить культуру")
         see("Культура: Выберите культуру")
         tap("Назад")
@@ -478,12 +506,21 @@ class RootJourneyTest {
         tap("Журнал")
         find(action and isEnabled()).performClick()
         val choose = capture(hasText("Расход") and hasClickAction())
+        val oldSale = capture(button("Добавить продажу"))
         selection.value = empty
         see("Пустой · Активный")
         see("В этом сезоне пока нет позиций")
         compose.onNodeWithText("Что добавить?").assertDoesNotExist()
-        find(action).assertIsNotEnabled()
+        find(action and isEnabled()).performClick()
+        compose.runOnIdle { oldSale(); choose() }
+        see("Что добавить?")
+        val sheetButton = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+        find(button("Расход") and sheetButton).assertIsNotEnabled()
+        find(button("Урожай") and sheetButton).assertIsNotEnabled()
+        find(button("Добавить продажу")).assertIsEnabled()
+        tap("Отмена")
         selection.value = full
+        see("Поле · Активный")
         find(action and isEnabled()).performClick()
         see("Что добавить?")
         compose.runOnIdle { choose() }
@@ -781,7 +818,7 @@ class RootJourneyTest {
         add.performSemanticsAction(SemanticsActions.RequestFocus)
         find(action and isFocused())
         key(KeyEvent.KEYCODE_ENTER)
-        for (label in listOf("Расход", "Урожай", "Отмена")) {
+        for (label in listOf("Расход", "Урожай", "Продажа", "Отмена")) {
             find(hasText(label) and isFocused())
             key(KeyEvent.KEYCODE_TAB)
         }
@@ -789,6 +826,17 @@ class RootJourneyTest {
         find(hasText("Отмена") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
         find(action and isFocused())
         selected("Обзор")
+        selection.value = seed("Пустой", 0)
+        see("Позиции: 0")
+        find(action and isEnabled()).performSemanticsAction(SemanticsActions.RequestFocus)
+        key(KeyEvent.KEYCODE_ENTER)
+        find(button("Продажа") and isFocused())
+        key(KeyEvent.KEYCODE_TAB)
+        find(button("Отмена") and isFocused())
+        key(KeyEvent.KEYCODE_TAB)
+        find(button("Продажа") and isFocused())
+        find(button("Отмена")).performSemanticsAction(SemanticsActions.OnClick)
+        find(action and isFocused())
     }
 
     @Test fun landscapeLastRowAboveBarAndSystemInsets() {
@@ -843,6 +891,446 @@ class RootJourneyTest {
     private fun button(label: String) = hasText(label) and hasClickAction() and !hasSetTextAction()
     private fun setter(label: String) = requireNotNull(find(hasText(label) and hasSetTextAction())
         .fetchSemanticsNode().config[SemanticsActions.SetText].action)
+
+    // Historical gram precision is seeded directly in this test's in-memory database.
+    private fun saleHarvest(season: UUID, grams: Long): UUID = runBlocking {
+        val cycle = cycles.observeProductionCycles(season).first().single().id
+        val now = clock.instant()
+        db.harvestDao().insert(HarvestInput(UUID.randomUUID(), cycle, grams, LocalDate.now(clock), null).toEntity(now, now))
+        cycle
+    }
+
+    private fun saleTap(text: String) {
+        val matcher = button(text) and isEnabled()
+        val node = find(matcher)
+        if (compose.onAllNodes(matcher and hasAnyAncestor(hasScrollAction())).fetchSemanticsNodes().isNotEmpty()) {
+            node.performScrollTo()
+        }
+        node.performClick()
+    }
+
+    private fun saleFromCard() {
+        see("Позиции: 1")
+        tap("Культуры")
+        tap("Без сорта")
+        saleTap("Продать")
+        see("Новая продажа")
+        see("Позиция: Картофель · Без сорта")
+    }
+
+    @Test fun emptyWorkingSeasonSellsArchivedHarvestAndOpensSaleOnly() {
+        val archived = seed("Прошлый")
+        val cycle = saleHarvest(archived, 3000)
+        runBlocking {
+            assertTrue(seasons.complete(archived) is SeasonMutationResult.Success)
+            assertTrue(seasons.archive(archived) is SeasonMutationResult.Success)
+        }
+        val empty = seed("Пустой", 0)
+        selection.value = empty
+        see("Позиции: 0")
+        find(action and isEnabled()).performClick()
+        val open = capture(button("Продажа"))
+        compose.runOnIdle { open(); open() }
+        see("В этом сезоне нет позиций с остатком. Можно выбрать другой сезон.")
+        saleTap("Сезон продажи: Пустой · Активный")
+        dialog("Прошлый · Архивный")
+        saleTap("Позиция: Выберите позицию")
+        dialog("Картофель · Без сорта")
+        see("Доступно для продажи")
+        type("Масса продажи", "2")
+        type("Цена, BYN/кг", "1,25")
+        see("2,50 BYN")
+        saleTap("Сохранить")
+        find(hasText("Прошлый · Архивный") and hasAnyAncestor(isDialog()))
+        runBlocking { assertTrue(sales.observeBySeason(archived).first().items.isEmpty()) }
+        dialog("Подтвердить")
+        see("Продажа записана в сезон Прошлый")
+        val saved = runBlocking { sales.observeBySeason(archived).first().items.single().entry.sale }
+        assertEquals(cycle, saved.cycleId)
+        assertEquals(250L, saved.amountKopecks)
+        assertEquals(listOf(saved.id, saved.id), saleCalls.map { it.id })
+        val edit = capture(button("Открыть запись"))
+        compose.runOnIdle { edit(); edit() }
+        see("Редактирование продажи")
+        find(hasSetTextAction() and hasText("0,002"))
+        see("Сезон продажи: Прошлый · Архивный")
+        tap("Назад")
+        selected("Обзор")
+        compose.runOnIdle { edit(); open() }
+        see("Позиции: 0")
+        assertEquals(empty, selection.value)
+        compose.onNodeWithText("Открыть запись").assertDoesNotExist()
+    }
+
+    @Test fun saleFromFilteredJournalPreservesQueryModeAndFilter() {
+        val season = seed(costs = 1)
+        saleHarvest(season, 5000)
+        selection.value = season
+        see("Позиции: 1")
+        tap("Журнал")
+        tap("Расходы")
+        tap("Фильтры")
+        dialog("Производственный")
+        dialog("Применить")
+        type(searchField, "Строка 0")
+        see("Всего расходов: 1,00 BYN")
+        find(action).performScrollTo()
+        val before = offset()
+        find(action).performClick()
+        tap("Добавить продажу")
+        saleTap("Позиция: Выберите позицию")
+        dialog("Картофель · Без сорта")
+        see("Доступно для продажи")
+        type("Масса продажи", "1,0")
+        see("Укажите массу в целых килограммах.")
+        type("Цена, BYN/кг", "2")
+        find(button("Сохранить")).assertIsNotEnabled()
+        type("Масса продажи", "1")
+        saleTap("Сохранить")
+        see("Продажа записана")
+        selected("Журнал")
+        find(hasText("Расходы") and isSelected())
+        find(hasSetTextAction() and hasText("Строка 0"))
+        see("Всего расходов: 1,00 BYN")
+        assertEquals(before, offset(), 0.001f)
+        compose.onNodeWithText("Запись не подходит под выбранные фильтры журнала.").assertDoesNotExist()
+        assertEquals(1000L, runBlocking { sales.observeBySeason(season).first().items.single().entry.sale.weightGrams })
+        tap("Фильтры")
+        find(dialogAction("Производственный")).assertIsSelected()
+        dialog("Отмена")
+    }
+
+    @Test fun cardStockRetryAllThenEditAndDeleteRestoresAction() {
+        val season = seed()
+        val cycle = saleHarvest(season, 1500)
+        failSaleStock = true
+        selection.value = season
+        see("Позиции: 1")
+        tap("Культуры")
+        tap("Без сорта")
+        see("Не удалось загрузить остаток урожая")
+        find(button("Продать")).assertIsNotEnabled()
+        find(button("Добавить урожай")).assertIsEnabled()
+        failSaleStock = false
+        saleTap("Повторить")
+        val sell = capture(button("Продать") and isEnabled())
+        compose.runOnIdle { sell(); sell() }
+        see("Доступно для продажи")
+        saleTap("Продать весь остаток")
+        type("Цена, BYN/кг", "2")
+        see("3,00 BYN")
+        saleTap("Сохранить")
+        see("Продажа записана")
+        see("Нет остатка для продажи")
+        find(button("Продать")).assertIsNotEnabled()
+        compose.runOnIdle { sell() }
+        saleTap("Открыть запись")
+        find(hasSetTextAction() and hasText("0,0015"))
+        type("Цена, BYN/кг", "4")
+        saleTap("Сохранить")
+        see("Продажа записана")
+        val saved = runBlocking { sales.observeByCycle(cycle).first().items.single().entry }
+        assertEquals(2L, saved.revision)
+        assertEquals(1500L, saved.sale.weightGrams)
+        assertEquals(600L, saved.sale.amountKopecks)
+        saleTap("Открыть запись")
+        see("Доступно для продажи")
+        type("Масса продажи", "0,0005")
+        saleTap("Удалить продажу")
+        find(hasText("Картофель · Без сорта") and hasAnyAncestor(isDialog()))
+        find(hasText("0,0015 т") and hasAnyAncestor(isDialog()))
+        find(hasText("6,00 BYN") and hasAnyAncestor(isDialog()))
+        dialog("Удалить")
+        find(button("Продать") and isEnabled())
+        compose.onNodeWithText("Открыть запись").assertDoesNotExist()
+        runBlocking {
+            assertTrue(sales.observeByCycle(cycle).first().items.isEmpty())
+            assertEquals(1500.toBigInteger(), sales.observeStock(setOf(cycle)).first()[cycle])
+        }
+    }
+
+    @Test fun saleMoveRequiresBothClosedSeasonsAndRejectsOldPicker() {
+        val first = seed()
+        val other = seed("Другой")
+        val from = saleHarvest(first, 2000)
+        val to = saleHarvest(other, 3000)
+        runBlocking {
+            assertTrue(seasons.complete(other) is SeasonMutationResult.Success)
+            assertTrue(seasons.archive(other) is SeasonMutationResult.Success)
+        }
+        selection.value = first
+        saleFromCard()
+        type("Масса продажи", "1")
+        type("Цена, BYN/кг", "2")
+        saleTap("Сохранить")
+        saleTap("Открыть запись")
+        see("Редактирование продажи")
+        see("Доступно для продажи")
+        val id = runBlocking {
+            assertTrue(seasons.complete(first) is SeasonMutationResult.Success)
+            sales.observeByCycle(from).first().items.single().entry.sale.id
+        }
+        val picker = "Сезон продажи: Поле · Завершённый"
+        saleTap(picker)
+        val stale = capture(dialogAction("Другой · Архивный"))
+        dialog("Отмена")
+        saleTap(picker)
+        find(dialogAction("Другой · Архивный"))
+        compose.runOnIdle { stale() }
+        dialog("Другой · Архивный")
+        saleTap("Позиция: Выберите позицию")
+        dialog("Картофель · Без сорта")
+        see("Поле · Картофель · Без сорта")
+        see("Другой · Картофель · Без сорта")
+        saleTap("Сохранить")
+        find(hasText("Поле · Завершённый") and hasAnyAncestor(isDialog()))
+        find(hasText("Другой · Архивный") and hasAnyAncestor(isDialog()))
+        assertEquals(from, runBlocking { sales.observeById(id).first()!!.entry.sale.cycleId })
+        dialog("Подтвердить")
+        see("Продажа записана в сезон Другой")
+        assertEquals(first, selection.value)
+        runBlocking {
+            assertEquals(to, sales.observeById(id).first()!!.entry.sale.cycleId)
+            assertEquals(mapOf(from to 2000.toBigInteger(), to to 2000.toBigInteger()),
+                sales.observeStock(setOf(from, to)).first())
+        }
+        saleTap("Открыть запись")
+        saleTap("Удалить продажу")
+        dialog("Удалить")
+        find(hasText("Другой · Архивный") and hasAnyAncestor(isDialog()))
+        assertNotNull(runBlocking { sales.observeById(id).first() })
+        dialog("Подтвердить")
+        find(button("Продать") and isEnabled())
+        assertNull(runBlocking { sales.observeById(id).first() })
+    }
+
+    private fun checkSaleSaveWithIme(price: SemanticsNodeInteraction, report: (String) -> Unit) {
+        data class Frame(
+            val id: Int, val scrollParent: Int?, val safe: Rect, val viewport: Rect,
+            val raw: Rect, val clipped: Rect, val window: String,
+        )
+
+        val root = requireNotNull(price.fetchSemanticsNode().root)
+        val view = root as View
+        val decor = view.rootView as ViewGroup
+        val observer = compose.runOnUiThread { View(decor.context) }
+        val animations = mutableSetOf<WindowInsetsAnimation>()
+        val matcher = button("Сохранить") and isEnabled()
+        val ime = WindowInsets.Type.ime()
+        var last = "waiting for price input"
+        var previous: Frame? = null
+        var consecutive = 0
+        var scrolled = false
+
+        fun nodes(node: SemanticsNode): Sequence<SemanticsNode> = sequence {
+            yield(node)
+            node.children.forEach { yieldAll(nodes(it)) }
+        }
+
+        // All rectangles are in window pixels. An off-screen action is valid before scrolling.
+        fun sample(): Frame? {
+            val insets = view.rootWindowInsets
+            val orientation = view.resources.configuration.orientation
+            val bottom = insets.getInsets(ime).bottom
+            val visible = insets.isVisible(ime)
+            val layout = view.isLayoutRequested || decor.isLayoutRequested
+            val window = "orientation=$orientation size=${decor.width}x${decor.height} " +
+                "ime=$visible bottom=$bottom animations=${animations.size} layout=$layout"
+            val edges = insets.getInsets(ime or WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val safe = Rect(edges.left.toFloat(), edges.top.toFloat(),
+                (decor.width - edges.right).toFloat(), (decor.height - edges.bottom).toFloat())
+            val actions = nodes(root.semanticsOwner.rootSemanticsNode).filter { matcher.matches(it) }.toList()
+            last = "$window safe=$safe actions=${actions.size}"
+            val action = actions.singleOrNull() ?: return null
+            val parent = generateSequence(action.parent) { it.parent }.firstOrNull { hasScrollAction().matches(it) }
+            val viewport = parent?.boundsInWindow ?: safe
+            val frame = Frame(action.id, parent?.id, safe, viewport,
+                Rect(action.positionInWindow, action.size.toSize()), action.boundsInWindow, window)
+            last = frame.toString()
+            return frame.takeIf {
+                orientation == Configuration.ORIENTATION_LANDSCAPE && view.hasWindowFocus() &&
+                    visible && bottom > 0 && animations.isEmpty() && !layout && !viewport.isEmpty
+            }
+        }
+
+        // Count actual pre-draw frames, not polls of the test clock.
+        var drawFailure: Throwable? = null
+        val draw = ViewTreeObserver.OnPreDrawListener {
+            if (drawFailure == null) try {
+                val current = sample()
+                consecutive = if (current == null) 0 else if (current == previous) consecutive + 1 else 1
+                previous = current
+            } catch (failure: Throwable) {
+                drawFailure = failure // Propagate on the test thread, with the most recent geometry.
+            }
+            true
+        }
+        fun awaitStable(stage: String): Frame {
+            compose.runOnUiThread { consecutive = 0 }
+            var result: Frame? = null
+            compose.waitUntil(10000) {
+                result = compose.runOnUiThread {
+                    drawFailure?.let { throw it }
+                    view.postInvalidateOnAnimation()
+                    previous?.takeIf { consecutive >= 3 && it == sample() }
+                }
+                result != null
+            }
+            val frame = requireNotNull(result)
+            val placement = if (frame.scrollParent == null) "sticky" else "scroll"
+            report("$stage placement=$placement scrolled=$scrolled $frame")
+            return frame
+        }
+
+        compose.runOnUiThread {
+            check(decor === compose.activity.window.decorView)
+            // Observe the animation without replacing the Compose view's callback.
+            observer.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onPrepare(animation: WindowInsetsAnimation) {
+                    if (animation.typeMask and ime != 0) {
+                        animations.add(animation)
+                        consecutive = 0
+                    }
+                }
+                override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>) = insets
+                override fun onEnd(animation: WindowInsetsAnimation) { animations.remove(animation) }
+            })
+            decor.addView(observer, 0, 0)
+            decor.viewTreeObserver.addOnPreDrawListener(draw)
+        }
+        try {
+            price.performClick().performTextReplacement("0,01")
+            val before = awaitStable("before")
+            val save = compose.onNode(matcher)
+            assertEquals(before.id, save.fetchSemanticsNode().id)
+            if (before.scrollParent != null) {
+                save.performScrollTo()
+                scrolled = true
+            }
+            val after = awaitStable("after")
+            assertEquals(before.scrollParent, after.scrollParent)
+            val action = compose.onNode(matcher).assertIsDisplayed().assertIsEnabled().fetchSemanticsNode()
+            assertEquals(after.id, action.id)
+            compose.runOnIdle {
+                drawFailure?.let { throw it }
+                assertEquals(after, sample())
+                val reachable = after.clipped.intersect(after.viewport).intersect(after.safe)
+                assertTrue("Save center outside visible area $reachable",
+                    !reachable.isEmpty && reachable.contains(after.raw.center))
+            }
+        } catch (failure: Throwable) {
+            report(compose.runOnUiThread { "failure scrolled=$scrolled last=$last" })
+            throw failure
+        } finally {
+            compose.runOnUiThread {
+                decor.viewTreeObserver.removeOnPreDrawListener(draw)
+                decor.removeView(observer)
+            }
+        }
+    }
+
+    @Test fun saleRequoteSurvivesLandscapeImeAndBlockedBackDuringWrite() {
+        val season = seed()
+        val cycle = saleHarvest(season, 1000)
+        selection.value = season
+        saleFromCard()
+        saleTap("Продать весь остаток")
+        val gate = CompletableDeferred<Unit>()
+        saleGate = gate
+        compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        var lastFrame = "before IME measurement"
+        var stage = "landscape IME and Save"
+        fun checkCalls(expected: Int) {
+            compose.waitForIdle()
+            val calls = saleCalls.size
+            android.util.Log.i("FR05SaleRV03", "$stage create=$calls")
+            assertEquals(stage, expected, calls)
+        }
+        try {
+            compose.waitUntil(15000) {
+                compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            }
+            val price = find(hasText("Цена, BYN/кг") and hasSetTextAction() and isEnabled()).performScrollTo()
+            checkSaleSaveWithIme(price) { snapshot ->
+                lastFrame = snapshot
+                android.util.Log.i("FR05SaleRV01", snapshot)
+            }
+            fun ime() = compose.runOnUiThread {
+                compose.activity.window.decorView.rootWindowInsets.isVisible(WindowInsets.Type.ime())
+            }
+            stage = "first Back and requote"
+            Espresso.pressBack()
+            compose.waitUntil(10000) { !ime() }
+            val old = capture(button("Сохранить"))
+            saleHarvest(season, 1)
+            val confirm = button("Подтвердить новую массу и сохранить")
+            val stale = capture(confirm)
+            see("Было")
+            see("Сейчас")
+            compose.onAllNodesWithText("0,01 BYN").assertCountEquals(2)
+            compose.onAllNodesWithText("0,001 т").assertCountEquals(1)
+            compose.onAllNodesWithText("0,001001 т").assertCountEquals(2)
+            stage = "equivalent price edit"
+            type("Цена, BYN/кг", "0.01")
+            val edited = find(hasText("Цена, BYN/кг") and hasSetTextAction()).fetchSemanticsNode()
+            assertEquals("0.01", edited.config[SemanticsProperties.EditableText].text)
+
+            stage = "before old"
+            checkCalls(0)
+            stage = "old Save"
+            compose.runOnIdle { old() }
+            checkCalls(0)
+            stage = "stale confirmation"
+            compose.runOnIdle { stale() }
+            checkCalls(0)
+            stage = "old and stale in one frame"
+            compose.runOnIdle { old(); stale() }
+            checkCalls(0)
+
+            stage = "capture live"
+            val live = capture(confirm)
+            checkCalls(0)
+            stage = "double live"
+            compose.runOnIdle { live(); live() }
+            compose.waitUntil(15000) { saleCalls.isNotEmpty() }
+            checkCalls(1)
+            val input = saleCalls.single()
+            assertEquals(cycle, input.cycleId)
+            assertEquals(1L, input.priceKopecksPerKg)
+            val quote = com.example.agroledger.domain.validation.SaleQuote(cycle, 1001L, 1L, 1L)
+            assertEquals(com.example.agroledger.domain.validation.AllAvailable(quote), input.mass)
+
+            stage = "Back during write"
+            compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            find(button("Назад")).assertIsNotEnabled()
+            stage = "recreate during write"
+            compose.activityRule.scenario.recreate()
+            val lockedPrice = find(
+                hasText("Цена, BYN/кг") and SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
+            )
+            lockedPrice.assertIsNotEnabled()
+            val config = lockedPrice.fetchSemanticsNode().config
+            assertEquals("0.01", config[SemanticsProperties.EditableText].text)
+            assertFalse(config.contains(SemanticsActions.SetText))
+            checkCalls(1)
+            stage = "Room after release"
+            gate.complete(Unit)
+            see("Продажа записана")
+            val saved = runBlocking { sales.observeBySeason(season).first().items.single().entry.sale }
+            assertEquals(input.id, saved.id)
+            assertEquals(cycle, saved.cycleId)
+            assertEquals(1L, saved.priceKopecksPerKg)
+            assertEquals(1001L, saved.weightGrams)
+            assertEquals(1L, saved.amountKopecks)
+            checkCalls(1)
+        } catch (failure: Throwable) {
+            val geometry = if (stage == "landscape IME and Save") " $lastFrame" else ""
+            throw AssertionError("RV03 $stage create=${saleCalls.size}$geometry. ${failure.message}", failure)
+        } finally {
+            gate.complete(Unit)
+            compose.activityRule.scenario.onActivity { it.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT }
+        }
+    }
 
     private fun harvestFromCard(): UUID {
         val season = seed()
