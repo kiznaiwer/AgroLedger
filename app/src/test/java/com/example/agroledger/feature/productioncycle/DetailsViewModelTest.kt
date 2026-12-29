@@ -58,7 +58,11 @@ class DetailsViewModelTest {
         }
     }
     private val sales = SaleFake()
-    private val vm = DetailsViewModel(cycles, ExpenseFake(), harvests, sales) { clock }
+    private val records = com.example.agroledger.feature.expense.JournalSalesFake()
+    private val source = object : SaleRepository by sales {
+        override fun observeByCycle(cycleId: UUID) = records.observeByCycle(cycleId)
+    }
+    private val vm = DetailsViewModel(cycles, ExpenseFake(), harvests, source) { clock }
     private val state get() = vm.state.value
     private val dialog get() = requireNotNull(state.dialog)
 
@@ -77,6 +81,46 @@ class DetailsViewModelTest {
     private fun send() {
         vm.confirm(dialog)
         dispatcher.scheduler.runCurrent()
+    }
+
+    @Test fun saleListRetryPreservesDialogStockAndOwner() = runTest(dispatcher) {
+        val feed = records.cycle(row.id)
+        assertEquals(SaleTotals.calculate(emptyList()), state.verifiedSales.data!!.totals)
+        sales.stock.value = mapOf(row.id to 100000.toBigInteger())
+        val harvest = HarvestDetails(Harvest(randomUUID(), row.id, 100000, today, null, time, time),
+            row.cropId, "Рожь", null, null, row.seasonId, "Лето", details.seasonStatus)
+        fake.snapshot.value = snapshot.copy(harvestCompletedOn = today, harvests = HarvestList(listOf(harvest)))
+        feed.result.value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(state.verifiedSales.failed)
+        assertTrue(state.sellable)
+        assertEquals(100000.toBigInteger(), state.balance.data)
+        vm.begin(state.source!!)
+        val open = dialog
+        val failed = state
+        feed.result.value = null
+        vm.retrySales(failed)
+        runCurrent()
+        assertTrue(state.sales.loading)
+        val sale = Sale(randomUUID(), row.id, 60000, 500, today.minusYears(1), null, time, time)
+        feed.send(SaleRecord(SaleVersion(sale, 1), details))
+        runCurrent()
+        assertSame(open, dialog)
+        assertNull(state.balance.data)
+        assertEquals(30000.toBigInteger(), state.verifiedSales.data!!.totals.totalKopecks)
+        vm.cancel(open)
+        assertTrue(state.sellable)
+        sales.stock.value = mapOf(row.id to 40000.toBigInteger())
+        runCurrent()
+        assertEquals(40000.toBigInteger(), state.balance.data)
+        assertEquals(today, state.source!!.completedOn)
+        assertEquals(1, sales.requests.size)
+        vm.load(randomUUID())
+        vm.retrySales(failed)
+        feed.send()
+        runCurrent()
+        assertEquals(0, feed.result.subscriptionCount.value)
+        assertNull(state.verifiedSales.data)
     }
 
     @Test fun saleStockIsExactAndTiedToOwnerAndCurrentButton() = runTest(dispatcher) {

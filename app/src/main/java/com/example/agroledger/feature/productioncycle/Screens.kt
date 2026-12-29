@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource as str
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -159,6 +160,11 @@ internal fun DetailsScreen(
                                     CostSummary(s.expenses, page == CultureSection.Finance, retry)
                                 }
                                 if (page == CultureSection.Card) {
+                                    val sold = s.verifiedSales
+                                    val balance = s.balance
+                                    SaleFigures(sold.data?.totals, balance.data)
+                                    if (sold.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    if (sold.failed) Retry({ if (ready()) vm.retrySales(s) }, R.string.sales_read_error)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s2)) {
                                         Button({
                                             if (ready() && vm.state.value.source == s.source && s.source != null) createHarvest()
@@ -173,9 +179,12 @@ internal fun DetailsScreen(
                                     }
                                     when {
                                         s.stock.loading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                                        s.stock.data == null -> Retry({ if (ready()) vm.retryStock(s) },
-                                            if (s.stock.failed) R.string.sale_stock_error else R.string.sale_stock_missing)
-                                        s.stock.data.signum() <= 0 -> Text(str(R.string.sale_no_stock))
+                                        balance.failed -> Retry({ if (ready()) vm.retryStock(s) }, when {
+                                            s.stock.failed -> R.string.sale_stock_error
+                                            s.stock.data == null -> R.string.sale_stock_missing
+                                            else -> R.string.stock_mismatch
+                                        })
+                                        balance.data?.signum() == 0 -> Text(str(R.string.sale_no_stock))
                                     }
                                     for (target in CultureSection.entries.drop(1)) {
                                         OutlinedButton({ if (ready()) open(target) }, Modifier.fillMaxWidth(), enabled = enabled) {
@@ -221,7 +230,8 @@ private fun HarvestSummary(s: DetailsState, retry: () -> Unit) {
         s.snapshot.failed -> Retry(retry, R.string.details_harvest_failed)
         snapshot == null || s.source == null -> Retry(retry, R.string.missing)
         else -> {
-            Metric(str(R.string.details_total), formatMass(snapshot.harvests.totalGrams))
+            Metric(str(R.string.details_total), formatMass(snapshot.harvests.totalGrams),
+                Modifier.testTag("metric:" + str(R.string.details_total)))
             CollectionStatus(snapshot.harvestCompletedOn != null, snapshot.harvests.totalGrams)
             snapshot.harvestCompletedOn?.let { Text(str(R.string.field, str(R.string.details_date), it.displayText())) }
         }

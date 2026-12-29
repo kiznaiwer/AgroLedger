@@ -93,7 +93,7 @@ class CultureLayoutTest {
             val crops = CropRepositoryImpl(db).observeCrops().first().sortedBy { it.name.length }.take(8)
             crops.forEach { cycles.create(UUID.randomUUID(), id, it.id, null, 100) }
         }
-        val overview = OverviewViewModel(seasons, store, cycles, expenses, harvests)
+        val overview = OverviewViewModel(seasons, store, cycles, expenses, harvests, SaleRepositoryImpl(db) { clock })
         val journal = JournalViewModel(seasons, store, cycles, ExpenseCategoryRepositoryImpl(db),
             expenses, harvests, SaleRepositoryImpl(db) { clock }, SavedStateHandle())
         try {
@@ -133,6 +133,24 @@ class CultureLayoutTest {
             overview.viewModelScope.cancel()
             journal.viewModelScope.cancel()
             db.close()
+        }
+    }
+
+    @Test fun saleFiguresKeepExactUnitsAt360AndLargeFont() {
+        val amount = BigInteger.valueOf(Long.MAX_VALUE) * 2.toBigInteger()
+        val left = amount + BigInteger.ONE
+        at360({
+            androidx.compose.foundation.lazy.LazyColumn {
+                item { SaleFigures(SaleTotals(amount, amount), left) }
+            }
+        }) { _, _ ->
+            for ((label, value) in listOf("Продано" to formatMass(amount), "Остаток" to formatMass(left),
+                "Выручка" to money(amount))) {
+                val figure = hasAnyAncestor(hasTestTag("metric:$label"))
+                compose.onNode(figure and hasText(label)).performScrollTo().assertIsDisplayed()
+                compose.onNode(figure and (hasText(value) or hasContentDescription(value)), useUnmergedTree = true)
+                    .performScrollTo().assertIsDisplayed()
+            }
         }
     }
 

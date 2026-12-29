@@ -43,9 +43,34 @@ internal fun ProductionCycleDetails.matchesCulture(query: String): Boolean {
         varietyName?.let { CatalogName.parse(it)?.key?.contains(key) } == true
 }
 
-internal fun recent(expenses: ExpenseList, harvests: HarvestList): List<JournalRow> =
-    (expenses.items.map(JournalRow::Cost) + harvests.items.map(JournalRow::Collection))
+internal fun recent(expenses: ExpenseList, harvests: HarvestList, sales: List<SaleRecord> = emptyList()): List<JournalRow> =
+    (expenses.items.map(JournalRow::Cost) + harvests.items.map(JournalRow::Collection) +
+        sales.map(JournalRow::Sold))
         .sortedWith(chronology).take(3)
+
+internal fun Read<Sales>.forPositions(positions: Map<UUID, ProductionCycle>): Read<Sales> {
+    val records = data ?: return this
+    val valid = records.items.all {
+        val source = it.source.cycle
+        val current = positions[it.entry.sale.cycleId]
+        current != null && current.id == source.id && current.seasonId == source.seasonId &&
+            current.cropId == source.cropId && current.varietyId == source.varietyId
+    }
+    return if (valid) this else Read(loading = false, failed = true)
+}
+
+// Stock is an independent snapshot. Equal season totals can hide a transfer between positions.
+internal fun checkedStock(ids: Set<UUID>, stock: Read<Map<UUID, BigInteger>>,
+                          grams: Map<UUID, BigInteger>?, sales: Sales?): Read<BigInteger> {
+    val values = stock.data ?: return Read(loading = stock.loading, failed = stock.failed)
+    if (values.keys != ids || values.values.any { it.signum() < 0 }) return Read(loading = false, failed = true)
+    if (grams != null && sales != null) {
+        val sold = sales.items.totals({ it.entry.sale.cycleId }, { it.entry.sale.weightGrams })
+        if (ids.any { grams.getOrDefault(it, BigInteger.ZERO) - sold.getOrDefault(it, BigInteger.ZERO) != values[it] })
+            return Read(loading = false, failed = true)
+    }
+    return Read(values.values.fold(BigInteger.ZERO, BigInteger::add), loading = false)
+}
 
 private fun <T, R> Read<T>.convert(transform: (T) -> R) = Read(data?.let(transform), loading, failed)
 
@@ -57,9 +82,11 @@ data class Overview(
     val costs: Read<Map<UUID, BigInteger>> = Read(),
     val expenses: Read<ExpenseList> = Read(),
     val harvests: Read<HarvestList> = Read(),
+    val sales: Read<Sales> = Read(),
+    val balance: Read<BigInteger> = Read(),
 ) {
     internal val latest = expenses.data?.let { costs ->
-        harvests.data?.let { recent(costs, it) }
+        harvests.data?.let { harvest -> sales.data?.let { recent(costs, harvest, it.items) } }
     }
     val season = seasons.data?.find { it.id == selection.data }
     val total = positions.data.orEmpty().fold(BigInteger.ZERO) { sum, row ->
@@ -74,30 +101,57 @@ class OverviewViewModel @Inject constructor(
     cycles: ProductionCycleRepository,
     expenses: ExpenseRepository,
     harvests: HarvestRepository,
+    sales: SaleRepository,
 ) : ViewModel() {
     private val reload = MutableStateFlow(0)
     private val reloadCosts = MutableStateFlow(0)
     private val reloadGrams = MutableStateFlow(0)
+    private val reloadSales = MutableStateFlow(0)
+    private val reloadStock = MutableStateFlow(0)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val state = reload.flatMapLatest {
+    private val context = reload.flatMapLatest { generation ->
         combine(read(seasons::observeSeasons), read { store.selectedSeasonId }) { list, id ->
-            Overview(list, id)
-        }.flatMapLatest { current ->
-            val season = current.season
-            if (season == null) flowOf(current)
-            else combine(
-                read { cycles.observeDetails(season.id) },
-                reloadCosts.flatMapLatest {
-                    read { expenses.observeBySeason(season.id) }
-                },
-                reloadGrams.flatMapLatest {
-                    read { harvests.observeBySeason(season.id) }
-                },
-            ) { rows, costs, grams -> current.copy(
-                positions = rows, expenses = costs, harvests = grams,
-                costs = costs.convert { it.costsByCycle() }, grams = grams.convert { it.gramsByCycle() },
-            ) }
+            generation to Overview(list, id)
+        }
+    }.buffer(0).stateIn(viewModelScope, SharingStarted.Eagerly, 0 to Overview())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val metrics = context.map { (generation, current) -> current.season?.id to generation }
+        .distinctUntilChanged().flatMapLatest { (id, generation) ->
+            val active = context.filter { it.first == generation && it.second.season?.id == id }.map { it.second }
+            if (id == null) return@flatMapLatest active
+            combine(active, read { cycles.observeDetails(id) },
+                reloadCosts.flatMapLatest { read { expenses.observeBySeason(id) } },
+                reloadGrams.flatMapLatest { read { harvests.observeBySeason(id) } },
+                reloadSales.flatMapLatest { read { sales.observeBySeason(id) } },
+            ) { current, rows, costs, harvest, sold ->
+                val positions = rows.convert { list -> list.filter { it.cycle.seasonId == id } }
+                val byId = positions.data.orEmpty().associate { it.cycle.id to it.cycle }
+                val costsHere = costs.checked { list ->
+                    list.items.all { it.seasonId == id && it.expense.cycleId in byId }
+                }
+                val harvestHere = harvest.checked { list ->
+                    list.items.all { it.seasonId == id && it.harvest.cycleId in byId }
+                }
+                current.copy(positions = positions, expenses = costsHere, harvests = harvestHere,
+                    costs = costsHere.convert { it.costsByCycle() }, grams = harvestHere.convert { it.gramsByCycle() },
+                    sales = sold.forPositions(byId))
+            }
+        }.buffer(0).stateIn(viewModelScope, SharingStarted.Eagerly, Overview())
+
+    private fun <T> Read<T>.checked(valid: (T) -> Boolean) =
+        if (data != null && !valid(data)) Read<T>(loading = false, failed = true) else this
+
+    private fun Overview.scope() = season?.id to positions.data.orEmpty().mapTo(mutableSetOf()) { it.cycle.id }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val state = metrics.map { it.scope() }.distinctUntilChanged().flatMapLatest { scope ->
+        val ids = scope.second
+        val active = metrics.filter { it.scope() == scope }
+        if (ids.isEmpty()) return@flatMapLatest active
+        combine(active, reloadStock.flatMapLatest { read { sales.observeStock(ids) } }) { current, stock ->
+            current.copy(balance = checkedStock(ids, stock, current.grams.data, current.sales.data))
         }
     }.buffer(0).stateIn(viewModelScope, SharingStarted.Eagerly, Overview())
 
@@ -108,6 +162,8 @@ class OverviewViewModel @Inject constructor(
         if (current.season?.id != id) return
         if (current.costs.failed) reloadCosts.value++
         if (current.grams.failed) reloadGrams.value++
+        if (current.sales.failed) reloadSales.value++
+        if (current.balance.failed) reloadStock.value++
     }
 }
 

@@ -113,7 +113,6 @@ class JournalLayoutTest {
         val mass = object : HarvestRepository by HarvestRepositoryImpl(db, { clock }) {
             override fun observeBySeason(seasonId: UUID) = flowOf(harvests)
         }
-        val overview = OverviewViewModel(seasons, store, cycles, expenses, mass)
         val analytics = AnalyticsViewModel(seasons, store, CropRepositoryImpl(db), VarietyRepositoryImpl(db),
             cycles, expenses, mass, SavedStateHandle())
         val realSales = SaleRepositoryImpl(db) { clock }
@@ -128,6 +127,12 @@ class JournalLayoutTest {
                 return flowOf(Sales(records, SaleTotals.calculate(records.map { it.entry.sale })))
             }
         }
+        val overviewSales = if (!home) sales else object : SaleRepository by sales {
+            override fun observeStock(cycleIds: Set<UUID>) = flowOf(cycleIds.associateWith {
+                if (it == cycle) harvests.totalGrams else java.math.BigInteger.ZERO
+            })
+        }
+        val overview = OverviewViewModel(seasons, store, cycles, expenses, mass, overviewSales)
         val journal = JournalViewModel(seasons, store, cycles, ExpenseCategoryRepositoryImpl(db),
             expenses, mass, sales, SavedStateHandle())
         try {
@@ -264,7 +269,7 @@ class JournalLayoutTest {
             assertEquals(10, rows.size)
             compose.onNodeWithText("Позиции: 2").assertIsDisplayed()
             compose.onNodeWithText("0,23 га").assertIsDisplayed()
-            compose.onNodeWithText("1,75 т").assertIsDisplayed()
+            compose.onNode(hasText("1,75 т") and hasAnyAncestor(hasTestTag("metric:Собрано"))).assertIsDisplayed()
             val first = touch(hasTestTag(rows.first().key) and hasText("Первый сбор") and hasText("0,35 т"))
             val shown = first.boundsInWindow
             val top = first.positionInWindow
@@ -284,9 +289,9 @@ class JournalLayoutTest {
         for ((width, scale) in listOf(360 to 1.5f, 360 to 2f, 320 to 2f)) {
             compose.runOnIdle { config.value = Triple(true, width, scale) }
             val feed = compose.onNode(list)
-            for (value in listOf(money(total), formatMass(total))) {
-                val match = hasContentDescription(value) or hasText(value)
-                val target = compose.onAllNodes(match)[0].performScrollTo().assertIsDisplayed().fetchSemanticsNode()
+            for ((label, value) in listOf("Расходы сезона" to money(total), "Собрано" to formatMass(total))) {
+                val match = (hasContentDescription(value) or hasText(value)) and hasAnyAncestor(hasTestTag("metric:$label"))
+                val target = compose.onNode(match).performScrollTo().assertIsDisplayed().fetchSemanticsNode()
                 Log.i("UXI07", "large $width $scale $value ${target.boundsInWindow}")
             }
             feed.performScrollToNode(hasTestTag(vm.state.value.rows.first().key))

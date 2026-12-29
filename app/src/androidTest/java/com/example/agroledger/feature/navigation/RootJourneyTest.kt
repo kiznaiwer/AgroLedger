@@ -74,6 +74,7 @@ class RootJourneyTest {
         Clock.fixed(java.time.Instant.parse("2026-06-15T12:00:00Z"), java.time.ZoneOffset.UTC)
     private val realSales = SaleRepositoryImpl(db) { clock }
     @Volatile private var failSaleStock = false
+    @Volatile private var failSales = false
     @Volatile private var saleGate: CompletableDeferred<Unit>? = null
     private class PendingSaleRead {
         val started = CompletableDeferred<UUID>()
@@ -83,6 +84,10 @@ class RootJourneyTest {
     private val nextSaleRead = java.util.concurrent.atomic.AtomicReference<PendingSaleRead?>()
     private val saleCalls = java.util.concurrent.CopyOnWriteArrayList<SaleInput>()
     @BindValue @JvmField val sales: SaleRepository = object : SaleRepository by realSales {
+        override fun observeBySeason(seasonId: UUID) = if (failSales) kotlinx.coroutines.flow.flow<Nothing> {
+            throw java.io.IOException()
+        } else realSales.observeBySeason(seasonId)
+
         override fun observeById(id: UUID) = realSales.observeById(id).onStart {
             // Hold just this subscription. Opening the form must start an independent Room read.
             nextSaleRead.getAndSet(null)?.let { pending ->
@@ -474,6 +479,99 @@ class RootJourneyTest {
         assertEquals(id, selection.value)
     }
 
+    private fun metric(label: String, value: String) {
+        val group = hasAnyAncestor(hasTestTag("metric:$label"))
+        find(group and hasText(label))
+        find(group and (hasText(value) or hasContentDescription(value))).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun overviewSaleRetryEqualIdsEditAndReturnToJournalSelection() {
+        val season = seed()
+        val id = UUID.randomUUID()
+        val date = LocalDate.now(clock)
+        val cycle = runBlocking {
+            val cycle = cycles.observeProductionCycles(season).first().single().id
+            val category = categories.observeCategories().first().first().id
+            assertTrue(expenses.create(ExpenseInput(id, cycle, category, ExpenseType.PRODUCTION, 100, date,
+                "Предоплата")) is ExpenseResult.Success)
+            val now = clock.instant()
+            db.harvestDao().insert(HarvestInput(id, cycle, 100000, date, "Копка").toEntity(now, now))
+            assertTrue(sales.create(SaleInput(id, cycle, Manual(60000), 500, date, "Торг")) is SaleResult.Success)
+            cycle
+        }
+        failSales = true
+        selection.value = season
+        see("Последние операции недоступны")
+        val tag = hasTestTag("sale:$id")
+        compose.onNode(tag).assertDoesNotExist()
+        compose.onNodeWithTag("expense:$id").assertDoesNotExist()
+        failSales = false
+        saleTap("Повторить")
+        metric("Собрано", "0,1 т")
+        metric("Продано", "0,06 т")
+        metric("Остаток", "0,04 т")
+        metric("Выручка", "300,00 BYN")
+        tap("Журнал")
+        saleTap("Повторить")
+        see("Всего урожая: 0,1 т")
+        see("Продано: 0,06 т")
+        see("Выручка: 300,00 BYN")
+        tap("Культуры")
+        tap("Без сорта")
+        metric("Общий урожай", "0,1 т")
+        metric("Продано", "0,06 т")
+        metric("Остаток", "0,04 т")
+        metric("Выручка", "300,00 BYN")
+        tap("Назад")
+        tap("Журнал")
+        tap("Расходы")
+        tap("Фильтры")
+        dialog("Производственный")
+        dialog("Применить")
+        type(searchField, "предоплата")
+        see("Всего расходов: 1,00 BYN")
+        tap("Обзор")
+        fun orderedRows() {
+            find(list).performScrollToIndex(1)
+            val top = listOf("expense", "harvest", "sale").map {
+                find(hasTestTag("$it:$id")).fetchSemanticsNode().boundsInRoot.top
+            }
+            assertTrue(top[0] < top[1] && top[1] < top[2])
+        }
+        orderedRows()
+        val stale = capture(tag)
+        find(tag).performScrollTo().performClick()
+        see("Редактирование продажи")
+        find(hasSetTextAction() and hasText("Торг"))
+        type("Цена, BYN/кг", "4")
+        saleTap("Сохранить")
+        see("Продажа записана")
+        selected("Обзор")
+        compose.runOnIdle { stale() }
+        selected("Обзор")
+        find(list).performScrollToIndex(0)
+        metric("Выручка", "240,00 BYN")
+        orderedRows()
+        runBlocking {
+            val saved = sales.observeById(id).first()!!.entry
+            assertEquals(2L, saved.revision)
+            assertEquals(cycle, saved.sale.cycleId)
+            assertEquals(24000L, saved.sale.amountKopecks)
+            assertEquals(100L, expenses.observeById(id).first()!!.amountKopecks)
+            assertEquals(100000L, harvests.observeById(id).first()!!.weightGrams)
+        }
+        find(list).performScrollToNode(hasText("Весь журнал"))
+        tap("Весь журнал")
+        selected("Журнал")
+        find(list).performScrollToIndex(0)
+        find(hasText("Расходы") and isSelected())
+        assertEquals("предоплата", queryValue())
+        tap("Фильтры")
+        find(dialogAction("Производственный")).assertIsSelected()
+        dialog("Отмена")
+        assertEquals(season, selection.value)
+    }
+
     @Test fun overviewWithholdsMixedRowsUntilExpenseRetryWithoutLosingHarvest() {
         val id = seed(costs = 1)
         val cost = runBlocking { expenses.observeBySeason(id).first().items.first().expense }
@@ -483,10 +581,10 @@ class RootJourneyTest {
         failJournal = true
         selection.value = id
         see("Последние операции недоступны")
-        see("0,07 т")
+        metric("Собрано", "0,07 т")
         compose.onNodeWithTag("harvest:${cost.id}").assertDoesNotExist()
         failJournal = false
-        tap("Повторить")
+        saleTap("Повторить")
         find(list).performScrollToNode(hasTestTag("harvest:${cost.id}"))
         see("Копка")
         find(list).performScrollToNode(hasTestTag("expense:${cost.id}"))
@@ -1273,6 +1371,10 @@ class RootJourneyTest {
         find(button("Добавить урожай")).assertIsEnabled()
         failSaleStock = false
         saleTap("Повторить")
+        metric("Общий урожай", "0,0015 т")
+        metric("Остаток", "0,0015 т")
+        metric("Продано", "0 т")
+        metric("Выручка", "0,00 BYN")
         val sell = capture(button("Продать") and isEnabled())
         compose.runOnIdle { sell(); sell() }
         see("Доступно для продажи")
@@ -1282,6 +1384,9 @@ class RootJourneyTest {
         saleTap("Сохранить")
         see("Продажа записана")
         see("Нет остатка для продажи")
+        metric("Продано", "0,0015 т")
+        metric("Остаток", "0 т")
+        metric("Выручка", "3,00 BYN")
         find(button("Продать")).assertIsNotEnabled()
         compose.runOnIdle { sell() }
         saleTap("Открыть запись")
@@ -1293,6 +1398,7 @@ class RootJourneyTest {
         assertEquals(2L, saved.revision)
         assertEquals(1500L, saved.sale.weightGrams)
         assertEquals(600L, saved.sale.amountKopecks)
+        metric("Выручка", "6,00 BYN")
         saleTap("Открыть запись")
         see("Доступно для продажи")
         type("Масса продажи", "0,0005")
@@ -1302,6 +1408,9 @@ class RootJourneyTest {
         find(hasText("6,00 BYN") and hasAnyAncestor(isDialog()))
         dialog("Удалить")
         find(button("Продать") and isEnabled())
+        metric("Продано", "0 т")
+        metric("Остаток", "0,0015 т")
+        metric("Выручка", "0,00 BYN")
         compose.onNodeWithText("Открыть запись").assertDoesNotExist()
         runBlocking {
             assertTrue(sales.observeByCycle(cycle).first().items.isEmpty())

@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="metric_sold">Продано</string>
+    <string name="metric_stock">Остаток</string>
+    <string name="metric_revenue">Выручка</string>
+    <string name="sales_read_error">Не удалось загрузить продажи</string>
+    <string name="stock_mismatch">Не удалось подтвердить остаток урожая</string>
     <string name="metric_unavailable">— Нет данных</string>
     <string name="quantity_equivalent">Эквивалент: %1$s</string>
 </resources>

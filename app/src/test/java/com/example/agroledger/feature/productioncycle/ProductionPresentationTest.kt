@@ -9,6 +9,7 @@ import com.example.agroledger.domain.repository.*
 import com.example.agroledger.domain.validation.*
 import com.example.agroledger.feature.crop.*
 import com.example.agroledger.feature.harvest.HarvestFake
+import com.example.agroledger.feature.expense.*
 import java.io.IOException
 import java.time.Instant
 import java.time.LocalDate
@@ -22,6 +23,15 @@ import org.junit.Assert.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProductionPresentationTest {
+    private val records = JournalSalesFake()
+    private val balances = MutableStateFlow<Result<Map<UUID, java.math.BigInteger>>?>(null)
+    private val requests = mutableListOf<Set<UUID>>()
+    private val sales = object : SaleRepository by records {
+        override fun observeStock(cycleIds: Set<UUID>): Flow<Map<UUID, java.math.BigInteger>> {
+            requests += cycleIds
+            return balances.filterNotNull().map { it.getOrThrow() }
+        }
+    }
     private val expenses = com.example.agroledger.feature.expense.ExpenseFake()
     private val dispatcher = StandardTestDispatcher()
     private val models = mutableListOf<ViewModel>()
@@ -138,9 +148,173 @@ class ProductionPresentationTest {
             dispatcher.scheduler.runCurrent()
         }
 
+    private val mass = HarvestFake()
+    private val position = rows.value.getOrThrow().single()
+    private val date = LocalDate.EPOCH
+    private fun sale(grams: Long, price: Long = 500, target: ProductionCycleDetails = position,
+                     id: UUID = randomUUID()) = SaleRecord(SaleVersion(
+        Sale(id, target.cycle.id, grams, price, date, null, time, time), 1), target)
+
+    private fun harvest(grams: Long, target: ProductionCycleDetails = position, id: UUID = randomUUID()) =
+        collected.harvests.items.single().copy(harvest = Harvest(id, target.cycle.id, grams, date, null, time, time),
+            seasonId = target.cycle.seasonId)
+
+    private fun overview(): OverviewViewModel {
+        selected.value = Result.success(first.id)
+        return OverviewViewModel(repository, store, cycles, expenses, mass, sales).also { models += it }
+    }
+
+    @Test fun exactSeasonFiguresMatchJournalThroughLastDeletionAndOverflow() = runTest(dispatcher) {
+        val vm = overview()
+        val feed = records.season(first.id)
+        fun check(h: List<Long>, sold: List<SaleRecord>, q: String, revenue: String) {
+            mass.bySeason.value = HarvestList(h.map { harvest(it) })
+            feed.send(*sold.toTypedArray())
+            balances.value = Result.success(mapOf(row.id to q.toBigInteger()))
+            dispatcher.scheduler.runCurrent()
+            val s = vm.state.value
+            assertEquals(q.toBigInteger(), s.balance.data)
+            val totals = s.sales.data!!.totals
+            assertEquals(revenue.toBigInteger(), totals.totalKopecks)
+            assertEquals(s.harvests.data!!.totalGrams - s.balance.data!!, totals.totalGrams)
+            val journal = JournalSource(season = first, positions = s.positions, expenses = s.expenses,
+                harvests = s.harvests, sales = s.sales).render(JournalState(), null)
+            assertEquals(totals, journal.sales.data!!.totals)
+            assertEquals(s.harvests.data!!.totalGrams, journal.harvests.data!!.totalGrams)
+        }
+        check(emptyList(), emptyList(), "0", "0")
+        check(listOf(100000), emptyList(), "100000", "0")
+        check(listOf(100000), listOf(sale(60000)), "40000", "30000")
+        check(listOf(100000), listOf(sale(100000)), "0", "50000")
+        check(listOf(100000), emptyList(), "100000", "0")
+        check(listOf(251), listOf(sale(125, 260), sale(125, 260)), "1", "64")
+        check(listOf(1), listOf(sale(1, 1000)), "0", "1")
+        check(List(2) { Long.MAX_VALUE }, List(2) { sale(Long.MAX_VALUE, 1000) }, "0", "18446744073709551614")
+        assertEquals(listOf(setOf(row.id)), requests)
+    }
+
+    @Test fun stockFollowsExactPositionsAcrossTransfersAndSeasonSwitch() = runTest(dispatcher) {
+        val to = position.copy(cycle = row.copy(id = randomUUID(), harvestCompletedOn = date))
+        val archived = to.copy(cycle = row.copy(id = randomUUID(), seasonId = second.id),
+            seasonStatus = SeasonStatus.ARCHIVED)
+        seasons.value = Result.success(listOf(first, second.copy(status = SeasonStatus.ARCHIVED)))
+        rows.value = Result.success(listOf(position, to, archived))
+        val vm = overview()
+        val feed = records.season(first.id)
+        val original = sale(60)
+        val id = original.entry.sale.id
+        mass.bySeason.value = HarvestList(listOf(harvest(100), harvest(100, to)))
+        feed.send(original)
+        runCurrent()
+        assertTrue(vm.state.value.balance.loading)
+        fun stock(a: Int, b: Int) {
+            balances.value = Result.success(mapOf(row.id to a.toBigInteger(), to.cycle.id to b.toBigInteger()))
+            dispatcher.scheduler.runCurrent()
+        }
+        stock(40, 100)
+        assertEquals(140.toBigInteger(), vm.state.value.balance.data)
+        feed.send(sale(60, target = to, id = id))
+        runCurrent()
+        assertTrue(vm.state.value.balance.failed)
+        assertNull(vm.state.value.balance.data)
+        assertNotNull(vm.state.value.latest)
+        stock(100, 40)
+        assertEquals(140.toBigInteger(), vm.state.value.balance.data)
+        feed.send(sale(60, 1000, to, id))
+        runCurrent()
+        assertEquals(60.toBigInteger(), vm.state.value.sales.data!!.totals.totalKopecks)
+        feed.send(sale(70, 1000, to, id))
+        mass.bySeason.value = HarvestList(listOf(harvest(120), harvest(100, to)))
+        stock(120, 30)
+        assertEquals(150.toBigInteger(), vm.state.value.balance.data)
+        feed.send(original.copy(source = to))
+        runCurrent()
+        assertNull(vm.state.value.latest)
+        assertTrue(vm.state.value.sales.failed)
+        feed.send(sale(70, target = archived, id = id))
+        runCurrent()
+        assertNull(vm.state.value.sales.data)
+        feed.send()
+        rows.value = Result.success(listOf(position.copy(cropName = "Новое"), to, archived))
+        seasons.value = Result.success(seasons.value.getOrThrow().map { it.copy(name = "Сезон") })
+        stock(120, 100)
+        assertEquals(220.toBigInteger(), vm.state.value.balance.data)
+        assertEquals(listOf(setOf(row.id, to.cycle.id)), requests)
+        rows.value = Result.success(listOf(position, archived))
+        mass.bySeason.value = HarvestList(listOf(harvest(120)))
+        runCurrent()
+        assertNull(vm.state.value.balance.data)
+        assertEquals(setOf(row.id), requests.last())
+        records.season(second.id).send(sale(70, target = archived, id = id))
+        selected.value = Result.success(second.id)
+        mass.bySeason.value = HarvestList(listOf(harvest(100, archived)))
+        balances.value = Result.success(mapOf(archived.cycle.id to 30.toBigInteger()))
+        runCurrent()
+        feed.send(original)
+        vm.retryMetrics(first.id)
+        runCurrent()
+        assertEquals(0, feed.result.subscriptionCount.value)
+        assertEquals(1, balances.subscriptionCount.value)
+        assertEquals(3, requests.size)
+        assertEquals(30.toBigInteger(), vm.state.value.balance.data)
+        assertEquals(70.toBigInteger(), vm.state.value.sales.data!!.totals.totalGrams)
+    }
+
+    @Test fun mixedRecentRequiresAllListsButSurvivesStockFailure() = runTest(dispatcher) {
+        val id = randomUUID()
+        val cost = Expense(id, row.id, randomUUID(), ExpenseType.PRODUCTION, 100, date, null, time, time)
+        val details = ExpenseDetails(cost, "Услуги", crop.id, crop.name, variety.id, variety.name,
+            first.id, first.name, first.status)
+        expenses.list(first.id).value = Result.success(ExpenseList(listOf(details)))
+        val collected = harvest(1000, id = id)
+        mass.bySeason.value = HarvestList(listOf(collected))
+        val feed = records.season(first.id)
+        feed.result.value = null
+        val vm = overview()
+        runCurrent()
+        assertTrue(vm.state.value.sales.loading)
+        assertNull(vm.state.value.latest)
+        feed.result.value = Result.failure(IOException())
+        runCurrent()
+        assertTrue(vm.state.value.sales.failed)
+        assertNull(vm.state.value.latest)
+        val sold = sale(125, id = id)
+        val last = sale(100)
+        val older = last.copy(entry = last.entry.copy(sale = last.entry.sale.copy(date = date.minusDays(1))))
+        feed.send(older, sold)
+        vm.retryMetrics(first.id)
+        runCurrent()
+        val expected = listOf(JournalRow.Cost(details), JournalRow.Collection(collected), JournalRow.Sold(sold))
+        assertEquals(expected, vm.state.value.latest)
+        assertEquals(listOf("expense:$id", "harvest:$id", "sale:$id"), expected.map { it.key })
+        balances.value = Result.success(emptyMap())
+        runCurrent()
+        assertTrue(vm.state.value.balance.failed)
+        balances.value = Result.failure(IOException())
+        runCurrent()
+        assertEquals(expected, vm.state.value.latest)
+        assertEquals(0, balances.subscriptionCount.value)
+        balances.value = Result.success(mapOf(row.id to 775.toBigInteger()))
+        vm.retryMetrics(second.id)
+        runCurrent()
+        assertEquals(1, requests.size)
+        vm.retryMetrics(first.id)
+        runCurrent()
+        assertEquals(775.toBigInteger(), vm.state.value.balance.data)
+        assertEquals(2, requests.size)
+        assertEquals(1, feed.result.subscriptionCount.value)
+        val edited = last.copy(entry = last.entry.copy(sale = last.entry.sale.copy(date = date.plusDays(1))))
+        feed.send(sold, edited)
+        runCurrent()
+        assertEquals(listOf(JournalRow.Sold(edited)) + expected.take(2), vm.state.value.latest)
+        feed.send(sold)
+        runCurrent()
+        assertEquals(expected, vm.state.value.latest)
+    }
+
     @Test fun overviewNeverSelectsOrMixesSeasons() = runTest(dispatcher) {
         seasons.value = Result.success(emptyList())
-        val vm = OverviewViewModel(repository, store, cycles, expenses, harvests)
+        val vm = OverviewViewModel(repository, store, cycles, expenses, harvests, sales)
         models += vm
         runCurrent()
         assertTrue(vm.state.value.seasons.data!!.isEmpty())
@@ -166,7 +340,7 @@ class ProductionPresentationTest {
     }
 
     @Test fun retryEachSourceWithoutDuplicateCollectors() = runTest(dispatcher) {
-        val vm = OverviewViewModel(repository, store, cycles, expenses, harvests)
+        val vm = OverviewViewModel(repository, store, cycles, expenses, harvests, sales)
         models += vm
         selected.value = Result.failure(IOException())
         runCurrent()
@@ -580,7 +754,7 @@ class ProductionPresentationTest {
         selected.value = Result.success(first.id)
         val costs = expenses.list(first.id)
         costs.value = Result.failure(IOException())
-        val vm = OverviewViewModel(repository, store, cycles, expenses, source)
+        val vm = OverviewViewModel(repository, store, cycles, expenses, source, sales)
         models += vm
         runCurrent()
         assertTrue(vm.state.value.grams.loading)

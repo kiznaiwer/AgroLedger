@@ -47,10 +47,22 @@ internal data class DetailsState(
     val snapshot: Read<CycleHarvestSnapshot?> = Read(),
     val expenses: Read<ExpenseList> = Read(),
     val stock: Read<BigInteger?> = Read(),
+    val sales: Read<Sales> = Read(),
     val dialog: CompletionDialog? = null,
     val writing: Boolean = false,
     val conflict: Boolean = false,
 ) {
+    val verifiedSales get() = position.data?.cycle?.takeIf { it.id == owner }?.let {
+        sales.forPositions(mapOf(it.id to it))
+    } ?: Read()
+
+    val balance: Read<BigInteger> get() {
+        val id = owner ?: return Read()
+        val value = stock.data ?: return Read(loading = stock.loading, failed = !stock.loading)
+        val grams = snapshot.data?.takeIf { source != null }?.harvests?.gramsByCycle()
+        return checkedStock(setOf(id), Read(mapOf(id to value), false), grams, verifiedSales.data)
+    }
+
     val sellable get() = position.data?.cycle?.id == owner && owner != null &&
         stock.data?.signum() == 1 && !writing && dialog == null
 
@@ -74,13 +86,29 @@ class DetailsViewModel @Inject constructor(
     internal val state = current.asStateFlow()
     private var reading: Job? = null
     private var stockJob: Job? = null
+    private var salesJob: Job? = null
+
+    internal fun retrySales(shown: DetailsState) {
+        val id = shown.owner ?: return
+        if (current.value === shown && shown.verifiedSales.failed) watchSales(id)
+    }
+
+    private fun watchSales(id: UUID) {
+        salesJob?.cancel()
+        current.update { it.copy(sales = Read()) }
+        salesJob = viewModelScope.launch {
+            read { sales.observeByCycle(id) }.collect { result ->
+                if (isActive && current.value.owner == id) current.update { it.copy(sales = result) }
+            }
+        }
+    }
 
     internal fun canSell(id: UUID, shown: DetailsState) =
         current.value === shown && shown.owner == id && shown.sellable
 
     internal fun retryStock(shown: DetailsState) {
         val id = shown.owner ?: return
-        if (current.value === shown && canNavigate(id) && !shown.stock.loading && shown.stock.data == null) {
+        if (current.value === shown && canNavigate(id) && shown.balance.failed) {
             watchStock(id)
         }
     }
@@ -89,7 +117,7 @@ class DetailsViewModel @Inject constructor(
         stockJob?.cancel()
         current.update { it.copy(stock = Read()) }
         stockJob = viewModelScope.launch {
-            read { sales.observeStock(setOf(id)).map { it[id] } }.collect { result ->
+            read { sales.observeStock(setOf(id)).map { values -> values[id]?.takeIf { values.size == 1 } } }.collect { result ->
                 if (isActive && current.value.owner == id) current.update { it.copy(stock = result) }
             }
         }
@@ -108,6 +136,7 @@ class DetailsViewModel @Inject constructor(
         reading?.cancel()
         current.value = DetailsState(owner = id, conflict = conflict)
         watchStock(id)
+        watchSales(id)
         reading = viewModelScope.launch {
             combine(
                 read { cycles.observeDetailsById(id) },
@@ -116,6 +145,7 @@ class DetailsViewModel @Inject constructor(
             ) { row, snapshot, history ->
                 current.value.copy(position = row, snapshot = snapshot, expenses = history)
             }.collect { next ->
+                if (!isActive || current.value.owner != id) return@collect
                 val stale = next.dialog != null && next.dialog.source != next.source
                 current.value = if (stale) next.copy(dialog = null, conflict = true) else next
             }

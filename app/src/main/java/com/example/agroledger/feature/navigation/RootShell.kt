@@ -176,7 +176,7 @@ internal fun RootShell(
                 val home = section == Section.Overview
                 val waiting = (log && (!sameSeason || !state.ready || summary.positions.data == null)) ||
                     (home && (summary.seasons.loading || summary.selection.loading || (season != null &&
-                        (summary.positions.loading || summary.costs.loading || summary.grams.loading))))
+                        (summary.positions.loading || summary.costs.loading || summary.grams.loading || summary.sales.loading))))
                 fun currentSummary() = available() && overview.state.value === summary
                 fun retry() { if (currentSummary()) overview.retry() }
                 LazyColumn(
@@ -227,12 +227,17 @@ internal fun RootShell(
                                         SeasonSummary(summary)
                                         if (summary.positions.data?.isNotEmpty() == true) {
                                             when {
-                                                summary.grams.failed || summary.costs.failed -> key(summary) {
+                                                summary.grams.failed || summary.costs.failed || summary.sales.failed -> key(summary) {
                                                     Retry({ if (currentSummary()) overview.retryMetrics(season.id) },
                                                         R.string.overview_error)
                                                 }
                                                 summary.latest == null -> CircularProgressIndicator()
                                                 summary.latest.isEmpty() -> Text(str(R.string.journal_empty))
+                                            }
+                                            if (summary.balance.failed && !summary.grams.failed &&
+                                                !summary.costs.failed && !summary.sales.failed) {
+                                                Retry({ if (currentSummary()) overview.retryMetrics(season.id) },
+                                                    R.string.stock_mismatch)
                                             }
                                         }
                                     }
