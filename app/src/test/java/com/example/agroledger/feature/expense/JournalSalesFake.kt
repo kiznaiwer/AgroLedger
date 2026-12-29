@@ -22,7 +22,8 @@ internal class JournalSalesFake : SaleRepository {
     fun cycle(id: UUID) = cycles.getOrPut(id) { Source() }
     override fun observeBySeason(seasonId: UUID) = season(seasonId).observe()
     override fun observeByCycle(cycleId: UUID) = cycle(cycleId).observe()
-    override fun observeById(id: UUID) = error("unexpected")
+    var byId: (UUID) -> Flow<SaleRecord?> = { error("unexpected") }
+    override fun observeById(id: UUID) = byId(id)
     override fun observeStock(cycleIds: Set<UUID>) = error("unexpected")
     override suspend fun create(input: SaleInput, consent: SaleConsent?) = error("unexpected")
     override suspend fun update(input: SaleInput, expectedRevision: Long, consent: SaleConsent?) = error("unexpected")

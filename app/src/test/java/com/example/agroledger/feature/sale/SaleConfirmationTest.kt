@@ -67,7 +67,7 @@ internal class SaleConfirmationTest : SaleFixture() {
         vm.price(vm.s.session, "0,01")
         vm.all(vm.s.massSession, true)
         val next = SaleQuote(first.id, 1001, 1, 1)
-        repo.save = { if (calls.size == 1) SaleResult.Reconfirm(next) else SaleResult.Success(row.entry) }
+        repo.save = { if (calls.size == 1) SaleResult.Reconfirm(next) else success(it) }
         vm.save(vm.s)
         runCurrent()
         val stale = vm.s.comparison!!
@@ -101,7 +101,7 @@ internal class SaleConfirmationTest : SaleFixture() {
         val forA = consent(initial)
         repo.save = { call ->
             val required = if (call.input == forB.input) forB else forA
-            if (call.consent == required) SaleResult.Success(row.entry) else SaleResult.SeasonRequired(required)
+            if (call.consent == required) success(call) else SaleResult.SeasonRequired(required)
         }
         vm.price(vm.s.session, "0,01")
         vm.all(vm.s.massSession, true)
@@ -138,7 +138,9 @@ internal class SaleConfirmationTest : SaleFixture() {
         vm.confirm(fresh)
         runCurrent()
         assertEquals(listOf(firstCall, secondCall, secondCall.copy(consent = forA)), calls)
-        assertEquals(SaleOutcome.Completed(SaleOperation.CREATED, id, SaleSource(first), a.name), vm.s.outcome)
+        val stored = SaleVersion(sale.copy(id = id, weightGrams = 1000, priceKopecksPerKg = 1, comment = null), 1)
+        assertEquals(SaleOutcome.Completed(SaleOperation.CREATED, id, SaleSource(first), a.name,
+            stored.base(SaleSource(first))), vm.s.outcome)
     }
 
     @Test fun B07_changedWeightEvenWithSameAmountNeedsFreshButton() = runTest(dispatcher) {
@@ -174,7 +176,7 @@ internal class SaleConfirmationTest : SaleFixture() {
         vm.all(vm.s.massSession, true)
         val quote = SaleQuote(first.id, 1000, 1, 1)
         val revised = quote.copy(weightGrams = 1001)
-        repo.save = { if (calls.size == 1) SaleResult.Reconfirm(revised) else SaleResult.Success(row.entry) }
+        repo.save = { if (calls.size == 1) SaleResult.Reconfirm(revised) else success(it) }
         vm.save(vm.s)
         runCurrent()
         assertEquals(AllAvailable(quote), calls.single().input!!.mass)
@@ -252,7 +254,8 @@ internal class SaleConfirmationTest : SaleFixture() {
         assertNull(vm.s.outcome)
         gate.complete(Unit)
         runCurrent()
-        assertEquals(SaleOutcome.Completed(SaleOperation.UPDATED, sale.id, SaleSource(first), a.name), vm.s.outcome)
+        assertEquals(SaleOutcome.Completed(SaleOperation.UPDATED, sale.id, SaleSource(first), a.name,
+            row.copy(entry = updated).base()), vm.s.outcome)
         assertFalse(vm.s.writing)
     }
 
@@ -296,7 +299,7 @@ internal class SaleConfirmationTest : SaleFixture() {
             val season = list.value.first { it.id == a.id }.statusKey()
             val dest = if (input.cycleId == first.id) season else b.statusKey()
             val key = SaleConsent(sale.id, 7, input, sale.quote().copy(cycleId = input.cycleId), season, dest)
-            if (call.consent == key) SaleResult.Success(row.entry) else SaleResult.SeasonRequired(key)
+            if (call.consent == key) success(call) else SaleResult.SeasonRequired(key)
         }
         vm.save(vm.s)
         runCurrent()

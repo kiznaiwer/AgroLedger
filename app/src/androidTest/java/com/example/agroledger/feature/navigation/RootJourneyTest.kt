@@ -47,6 +47,7 @@ import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -74,8 +75,26 @@ class RootJourneyTest {
     private val realSales = SaleRepositoryImpl(db) { clock }
     @Volatile private var failSaleStock = false
     @Volatile private var saleGate: CompletableDeferred<Unit>? = null
+    private class PendingSaleRead {
+        val started = CompletableDeferred<UUID>()
+        val release = CompletableDeferred<Unit>()
+        val stopped = CompletableDeferred<Unit>()
+    }
+    private val nextSaleRead = java.util.concurrent.atomic.AtomicReference<PendingSaleRead?>()
     private val saleCalls = java.util.concurrent.CopyOnWriteArrayList<SaleInput>()
     @BindValue @JvmField val sales: SaleRepository = object : SaleRepository by realSales {
+        override fun observeById(id: UUID) = realSales.observeById(id).onStart {
+            // Hold just this subscription. Opening the form must start an independent Room read.
+            nextSaleRead.getAndSet(null)?.let { pending ->
+                pending.started.complete(id)
+                try {
+                    pending.release.await()
+                } finally {
+                    pending.stopped.complete(Unit)
+                }
+            }
+        }
+
         override fun observeStock(cycleIds: Set<UUID>) = if (failSaleStock) kotlinx.coroutines.flow.flow<Nothing> {
             throw java.io.IOException()
         } else realSales.observeStock(cycleIds)
@@ -1000,6 +1019,136 @@ class RootJourneyTest {
         tap("Фильтры")
         find(dialogAction("Производственный")).assertIsSelected()
         dialog("Отмена")
+    }
+
+    @Test fun saleCommentOutsideSearchWaitsForExactReadAndAllowsImmediateReopen() {
+        val season = seed()
+        val cycle = saleHarvest(season, 5000)
+        val id = UUID.randomUUID()
+        runBlocking {
+            val input = SaleInput(id, cycle, Manual(1000), 260, LocalDate.now(clock), "Утренний рынок")
+            assertTrue(sales.create(input) is SaleResult.Success)
+            assertTrue(sales.create(input.copy(id = UUID.randomUUID(), comment = "Другая")) is SaleResult.Success)
+        }
+        selection.value = season
+        see("Позиции: 1")
+        tap("Журнал")
+        tap("Продажи")
+        type(searchField, "рынок")
+        val tag = hasTestTag("sale:$id") and hasClickAction()
+        see("Выручка: 2,60 BYN")
+        find(list).performScrollToNode(tag)
+        find(tag).performClick()
+        see("Редактирование продажи")
+        find(hasSetTextAction() and hasText("Утренний рынок") and isEnabled()).performScrollTo()
+        type("Комментарий (необязательно)", "Вечерняя доставка")
+
+        fun saveWithReadHeld(pending: PendingSaleRead) {
+            nextSaleRead.set(pending)
+            saleTap("Сохранить")
+            see("Продажа записана")
+            compose.waitUntil(10000) { pending.started.isCompleted }
+            assertEquals(id, runBlocking { pending.started.await() })
+            find(button("Открыть запись")).assertIsEnabled()
+            compose.onNodeWithText(outside).assertDoesNotExist()
+            find(list).performScrollToNode(hasText("Ничего не найдено"))
+            compose.onNode(tag).assertDoesNotExist()
+        }
+        fun reopen() {
+            saleTap("Открыть запись")
+            see("Редактирование продажи")
+            find(hasSetTextAction() and hasText("Вечерняя доставка"))
+        }
+        val first = PendingSaleRead()
+        try {
+            saveWithReadHeld(first)
+        } finally {
+            first.release.complete(Unit)
+        }
+        see(outside)
+        reopen()
+        // A no-op edit returns the same revision. The previous answer must not carry over.
+        val second = PendingSaleRead()
+        try {
+            saveWithReadHeld(second)
+            reopen()
+            compose.waitUntil(10000) { second.stopped.isCompleted }
+        } finally {
+            second.release.complete(Unit)
+        }
+        tap("Назад")
+        selected("Журнал")
+        find(list).performScrollToIndex(0)
+        find(hasText("Продажи") and isSelected())
+        find(hasSetTextAction() and hasText("рынок"))
+        find(list).performScrollToNode(hasText("Ничего не найдено"))
+        val version = runBlocking { realSales.observeById(id).first()!!.entry }
+        assertEquals(2L, version.revision)
+        assertEquals("Вечерняя доставка", version.sale.comment)
+        assertEquals(season, selection.value)
+    }
+
+    @Test fun movedSaleExplainsPositionFilterAndHistoryUsesIndependentSelection() {
+        val season = seed(count = 2)
+        val positions = runBlocking { cycles.observeDetails(season).first() }
+        val from = positions.single { it.cropName == "Картофель" }
+        val to = positions.single { it.cropName != "Картофель" }
+        val id = UUID.randomUUID()
+        runBlocking {
+            val now = clock.instant()
+            val date = LocalDate.now(clock)
+            for (position in positions) {
+                val input = HarvestInput(UUID.randomUUID(), position.cycle.id, 3000, date, null)
+                db.harvestDao().insert(input.toEntity(now, now))
+            }
+            val input = SaleInput(id, from.cycle.id, Manual(1000), 200, date, "Ярмарка")
+            assertTrue(sales.create(input) is SaleResult.Success)
+        }
+        selection.value = season
+        see("Позиции: 2")
+        tap("Журнал")
+        tap("Продажи")
+        tap("Фильтры")
+        dialog("Позиция: Все")
+        dialog("Картофель · Без сорта")
+        dialog("Применить")
+        type(searchField, "ярмарка")
+        val tag = hasTestTag("sale:$id") and hasClickAction()
+        see("Выручка: 2,00 BYN")
+        find(list).performScrollToNode(tag)
+        find(tag).performClick()
+        see("Редактирование продажи")
+        saleTap("Позиция: Картофель · Без сорта")
+        dialog(to.cropName + " · Без сорта")
+        saleTap("Сохранить")
+        see("Продажа записана")
+        see("Запись не подходит под выбранные фильтры журнала.")
+        compose.onNodeWithText(outside).assertDoesNotExist()
+        fun checkSelection() {
+            selected("Журнал")
+            find(list).performScrollToIndex(0)
+            find(hasText("Продажи") and isSelected())
+            find(hasSetTextAction() and hasText("ярмарка"))
+            find(hasContentDescription("Снять фильтр Позиция: Картофель · Без сорта"))
+            find(list).performScrollToNode(hasText("Ничего не найдено"))
+            compose.onNode(tag).assertDoesNotExist()
+        }
+        checkSelection()
+        assertEquals(to.cycle.id, runBlocking { sales.observeById(id).first()!!.entry.sale.cycleId })
+        tap("Культуры")
+        find(button("Без сорта") and hasText(to.cropName)).performClick()
+        tap("История")
+        find(hasText("Все") and isSelected())
+        assertEquals("", queryValue())
+        type(searchField, "ярм")
+        find(list).performScrollToNode(tag)
+        find(tag and hasText("Ярмарка"))
+        tap("Назад")
+        see("Управление выращиванием")
+        tap("Назад")
+        tap("Журнал")
+        checkSelection()
+        assertEquals(season, selection.value)
     }
 
     @Test fun soldOutSaleEditFromJournalAndDeleteFromHistoryPreserveFiltersAndRejectOldClicks() {

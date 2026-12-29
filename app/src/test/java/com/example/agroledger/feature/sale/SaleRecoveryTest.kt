@@ -16,6 +16,61 @@ import org.junit.Assert.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class SaleRecoveryTest : SaleFixture() {
+    @Test fun completedCreateAndUnchangedEditRestoreExactVersionWithoutCommentOrReplay() = runTest(dispatcher) {
+        val text = "private-sale-comment-413"
+        for (mode in listOf(SaleMode.CYCLE, SaleMode.EDIT)) {
+            val handle = SavedStateHandle()
+            val original = sale.copy(comment = text)
+            repo.record.value = row.copy(entry = SaleVersion(original, 37))
+            val vm = form(mode, handle)
+            if (mode == SaleMode.CYCLE) {
+                vm.type("1")
+                vm.comment(vm.s.session, text)
+            }
+            val stored = if (mode == SaleMode.EDIT) original else original.copy(id = vm.d.id, weightGrams = 1000)
+            val existing = SaleVersion(stored, 37)
+            repo.save = { SaleResult.Success(existing) }
+            vm.save(vm.s)
+            runCurrent()
+            val operation = if (mode == SaleMode.EDIT) SaleOperation.UPDATED else SaleOperation.CREATED
+            val expected = SaleOutcome.Completed(operation, stored.id, SaleSource(first), a.name,
+                SaleRecord(existing, source).base())
+            assertEquals(expected, vm.s.outcome)
+            val snapshot = requireNotNull(handle.get<SaleSnapshot>("sale"))
+            assertNull(snapshot.attempt)
+            assertNull(snapshot.draft)
+            val bytes = java.io.ByteArrayOutputStream()
+            java.io.ObjectOutputStream(bytes).use { it.writeObject(snapshot) }
+            assertFalse(bytes.toString("ISO-8859-1").contains(text))
+            val reads = repo.reads.toList()
+            val restored = form(mode, restore(handle))
+            assertEquals(expected, restored.s.outcome)
+            restored.save(restored.s)
+            restored.retry(restored.s)
+            runCurrent()
+            assertEquals(reads, repo.reads)
+            assertEquals(1, calls.size)
+            calls.clear()
+        }
+    }
+
+    @Test fun inconsistentSuccessCannotOpenAnotherSaleOrReplayWrite() = runTest(dispatcher) {
+        for (foreign in listOf(sale.copy(id = randomUUID()), sale.copy(cycleId = second.id))) {
+            val handle = SavedStateHandle()
+            val vm = form(SaleMode.EDIT, handle)
+            repo.save = { SaleResult.Success(SaleVersion(foreign, 9)) }
+            vm.save(vm.s)
+            runCurrent()
+            assertEquals(SaleOutcome.Exit, vm.s.outcome)
+            val restored = form(SaleMode.EDIT, restore(handle))
+            restored.save(restored.s)
+            runCurrent()
+            assertEquals(SaleOutcome.Exit, restored.s.outcome)
+            assertEquals(1, calls.size)
+            calls.clear()
+        }
+    }
+
     @Test fun R2_restoreComparisonWhetherStockChangedBeforeOrAfterSnapshot() = runTest(dispatcher) {
         val before = SaleQuote(first.id, 1000, 1, 1)
         val after = before.copy(weightGrams = 1001)
@@ -161,7 +216,7 @@ internal class SaleRecoveryTest : SaleFixture() {
         vm.all(vm.s.massSession, true)
         val id = vm.d.id
         val gate = CompletableDeferred<Unit>()
-        repo.save = { gate.await(); SaleResult.Success(row.entry) }
+        repo.save = { gate.await(); success(it) }
         vm.save(vm.s)
         runCurrent()
         assertTrue(vm.s.writing)
@@ -192,7 +247,8 @@ internal class SaleRecoveryTest : SaleFixture() {
         repo.record.value = row.copy(entry = SaleVersion(stored, 1))
         error.retry(error.s)
         runCurrent()
-        assertEquals(SaleOutcome.Completed(SaleOperation.CREATED, id, SaleSource(first), a.name), error.s.outcome)
+        assertEquals(SaleOutcome.Completed(SaleOperation.CREATED, id, SaleSource(first), a.name,
+            SaleRecord(SaleVersion(stored, 1), source).base()), error.s.outcome)
         assertNull(error.s.draft)
         assertEquals(List(7) { id }, repo.reads)
         assertEquals(1, calls.size)
@@ -201,7 +257,7 @@ internal class SaleRecoveryTest : SaleFixture() {
     @Test fun B08_exceptionRetryChecksIdAndFinishedNeverRestarts() = runTest(dispatcher) {
         val handle = SavedStateHandle()
         repo.record.value = null
-        repo.save = { if (calls.size == 1) throw IOException() else SaleResult.Success(row.entry) }
+        repo.save = { if (calls.size == 1) throw IOException() else success(it) }
         val vm = form(handle = handle)
         vm.type("1")
         val before = vm.d
@@ -223,7 +279,9 @@ internal class SaleRecoveryTest : SaleFixture() {
         restored.start(SaleMode.CYCLE, first.id)
         restored.save(restored.s)
         assertNull(restored.s.draft)
-        assertEquals(SaleOutcome.Completed(SaleOperation.CREATED, before.id, SaleSource(first), a.name), restored.s.outcome)
+        val stored = sale.copy(id = before.id, weightGrams = 1000, comment = null)
+        assertEquals(SaleOutcome.Completed(SaleOperation.CREATED, before.id, SaleSource(first), a.name,
+            SaleRecord(SaleVersion(stored, 1), source).base()), restored.s.outcome)
         assertEquals(listOf(calls.first(), calls.first()), calls)
     }
 

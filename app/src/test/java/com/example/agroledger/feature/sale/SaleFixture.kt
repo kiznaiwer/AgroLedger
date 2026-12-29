@@ -83,9 +83,26 @@ internal abstract class SaleFixture {
     val rows = MutableStateFlow(listOf(source, target))
     val repo = SaleFake().apply {
         record.value = row
-        save = { SaleResult.Success(row.entry) }
+        save = { success(it) }
     }
     val calls get() = repo.writes
+
+    fun success(call: Write): SaleResult.Success<SaleVersion> {
+        val input = requireNotNull(call.input)
+        val old = repo.record.value?.entry?.takeIf { it.sale.id == input.id }
+        val grams = when (val mass = input.mass) {
+            is Manual -> mass.grams
+            is AllAvailable -> requireNotNull(mass.confirmed).weightGrams
+            KeepOriginal -> requireNotNull(old).sale.weightGrams
+        }
+        val stored = Sale(input.id, input.cycleId, grams, input.priceKopecksPerKg, input.date,
+            input.comment?.takeUnless { it.isBlank() }, old?.sale?.createdAt ?: instant, instant)
+        return SaleResult.Success(when {
+            old == null -> SaleVersion(stored, 1)
+            old.sale == stored -> old
+            else -> SaleVersion(stored, 8)
+        })
+    }
 
     fun stock(grams: Long, other: Long = 10000) {
         repo.stock.value = mapOf(first.id to grams.toBigInteger(), second.id to other.toBigInteger())

@@ -5,6 +5,7 @@ import com.example.agroledger.domain.model.SaleAmount
 import com.example.agroledger.domain.model.SaleCalculator
 import com.example.agroledger.domain.repository.SaleInput
 import com.example.agroledger.domain.repository.SaleRecord
+import com.example.agroledger.domain.repository.SaleVersion
 import com.example.agroledger.domain.validation.SaleQuote
 import java.io.Serializable
 import java.security.MessageDigest
@@ -37,11 +38,13 @@ internal data class QuoteBaseline(
 
 private fun digest(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).toHexString()
 
-internal fun SaleRecord.base(): SaleBase {
-    val s = entry.sale
+internal fun SaleRecord.base() = entry.base(SaleSource(source.cycle))
+
+internal fun SaleVersion.base(source: SaleSource): SaleBase {
+    val s = sale
     val fingerprint = digest("${s.id}|${s.cycleId}|${s.weightGrams}|${s.priceKopecksPerKg}|" +
         "${s.date}|${s.createdAt}|${s.updatedAt}|${s.comment?.length}|${s.comment}")
-    return SaleBase(SaleSource(source.cycle), entry.revision, fingerprint)
+    return SaleBase(source, revision, fingerprint)
 }
 
 internal fun Sale.quote() = SaleQuote(cycleId, weightGrams, priceKopecksPerKg, amountKopecks)

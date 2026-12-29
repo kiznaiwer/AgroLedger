@@ -19,6 +19,7 @@ import com.example.agroledger.R
 import com.example.agroledger.feature.expense.*
 import com.example.agroledger.feature.harvest.HarvestMode
 import com.example.agroledger.feature.sale.SaleMode
+import com.example.agroledger.feature.sale.base
 import com.example.agroledger.feature.operation.OperationOutcome
 import com.example.agroledger.ui.theme.Spacing
 import java.util.UUID
@@ -36,13 +37,39 @@ internal class SaveNotice(val source: Any, val saved: OperationOutcome.Recorded)
     @Composable
     fun journalReason(season: UUID?, model: JournalModel?, state: JournalState?, cycle: UUID? = null): Int? {
         val known = reason(season, state, cycle)
-        if (saved !is OperationOutcome.Saved || known != null || state == null || model == null || !state.ready ||
-            state.seasonId != saved.season || CatalogName.parse(state.query) == null) return known
+        if (known != null || state == null || model == null || !needsRow(season, state)) return known
         // This subscription starts after completion, independently of the list and its filters.
         return key(this, model) {
             val row by remember(this, model) { model.savedRow(saved) }.collectAsStateWithLifecycle(null)
-            searchReason(state.query, journalLabels(), row)
+            rowReason(state, journalLabels(), row)
         }
+    }
+
+    internal fun needsRow(season: UUID?, state: JournalState): Boolean {
+        if (!state.ready) return false
+        val search = CatalogName.parse(state.query) != null
+        return when (saved) {
+            is OperationOutcome.Saved -> state.seasonId == saved.season && search
+            is OperationOutcome.SaleSaved -> {
+                val target = saved.sale.source
+                val filter = state.applied
+                season == target.season && state.seasonId == season && saved.sale.base?.source == target &&
+                    (filter.season == null || filter.season == season) &&
+                    (search || filter.from != null || filter.to != null)
+            }
+        }
+    }
+
+    internal fun rowReason(state: JournalState, labels: JournalLabels, row: JournalRow?): Int? {
+        if (saved is OperationOutcome.Saved) return searchReason(state.query, labels, row)
+        val result = (saved as OperationOutcome.SaleSaved).sale
+        if (row !is JournalRow.Sold) return null
+        val sale = row.row.entry.sale
+        if (sale.id != result.id || sale.cycleId != result.source.cycle ||
+            result.base?.source != result.source || row.row.base() != result.base) return null
+        if (!state.applied.accepts(sale)) return R.string.op_filtered
+        val key = CatalogName.parse(state.query)?.key ?: return null
+        return R.string.journal_outside_search.takeUnless { labels.matches(row, key) }
     }
 
     internal fun searchReason(query: String, labels: JournalLabels, row: JournalRow?): Int? {
@@ -68,11 +95,17 @@ internal class SaveNotice(val source: Any, val saved: OperationOutcome.Recorded)
     fun reason(season: UUID?, journal: JournalState? = null, cycle: UUID? = null): Int? {
         if (saved is OperationOutcome.SaleSaved) {
             val target = saved.sale.source
-            if (season != target.season) return R.string.sale_saved_other
+            if (season != null && season != target.season) return R.string.sale_saved_other
             if (journal == null) return null
             val fixed = cycle ?: journal.fixed?.cycle?.id
             if (fixed != null && fixed != target.cycle) return R.string.op_other_cycle
-            return R.string.op_mode.takeIf { journal.seasonId == target.season && !journal.mode.sales }
+            if (season == null || journal.seasonId != target.season) return null
+            if (!journal.mode.sales) return R.string.op_mode
+            val filter = journal.applied
+            return R.string.op_filtered.takeIf {
+                fixed == null && (filter.season == null || filter.season == season) &&
+                    filter.cycle != null && filter.cycle != target.cycle
+            }
         }
         val saved = saved as OperationOutcome.Saved
         if (season != null && season != saved.season) return R.string.op_other_season

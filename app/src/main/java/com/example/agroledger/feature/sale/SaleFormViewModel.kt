@@ -114,8 +114,8 @@ class SaleFormViewModel @Inject constructor(
                     val found = sales.observeById(id).first()
                     if (!isActive || contextRequest !== request) return@launch
                     if (found != null) {
-                        if (pending.matches(found)) finish(SaleOutcome.Completed(SaleOperation.CREATED,
-                            id, pending.source, found.source.seasonName))
+                        if (pending.id == id && pending.matches(found)) finish(SaleOutcome.Completed(
+                            SaleOperation.CREATED, id, pending.source, found.source.seasonName, found.base()))
                         else publish(now.copy(load = SaleLoad.UUID_CONFLICT,
                             problem = SaleProblem.Failure(SaleFailure.UUID_CONFLICT)))
                         return@launch
@@ -404,19 +404,24 @@ class SaleFormViewModel @Inject constructor(
                     publish(now.copy(problem = SaleProblem.ContextChanged))
                     return@launch
                 }
-                val result = when {
-                    input == null -> sales.delete(id, requireNotNull(revision), deletion, consent)
-                    revision == null -> sales.create(input, consent)
-                    else -> sales.update(input, revision, consent)
+                if (input == null) {
+                    val result = sales.delete(id, requireNotNull(revision), deletion, consent)
+                    if (result is SaleResult.Success) {
+                        finish(SaleOutcome.Completed(SaleOperation.DELETED, id, source, name))
+                    } else respond(result, command, deletion, session)
+                    return@launch
                 }
+                val result = if (revision == null) sales.create(input, consent) else sales.update(input, revision, consent)
                 attempt = null
                 if (result is SaleResult.Success) {
-                    val operation = when {
-                        input == null -> SaleOperation.DELETED
-                        revision == null -> SaleOperation.CREATED
-                        else -> SaleOperation.UPDATED
+                    val version = result.value
+                    // A successful write must never be replayed, even if its identity is inconsistent.
+                    if (version.sale.id != id || version.sale.cycleId != source.cycle) {
+                        finish(SaleOutcome.Exit)
+                        return@launch
                     }
-                    finish(SaleOutcome.Completed(operation, id, source, name))
+                    val operation = if (revision == null) SaleOperation.CREATED else SaleOperation.UPDATED
+                    finish(SaleOutcome.Completed(operation, id, source, name, version.base(source)))
                 } else respond(result, command, deletion, session)
             } catch (e: CancellationException) {
                 throw e

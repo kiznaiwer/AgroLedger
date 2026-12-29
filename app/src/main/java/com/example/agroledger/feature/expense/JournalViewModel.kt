@@ -200,7 +200,7 @@ class JournalViewModel @Inject constructor(
     private val harvests: HarvestRepository,
     private val sales: SaleRepository,
     handle: SavedStateHandle,
-) : JournalModel(handle, expenses, harvests) {
+) : JournalModel(handle, expenses, harvests, sales) {
     init { retry() }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -234,7 +234,7 @@ internal class HistoryViewModel @Inject constructor(
     private val harvests: HarvestRepository,
     private val sales: SaleRepository,
     handle: SavedStateHandle,
-) : JournalModel(handle, expenses, harvests) {
+) : JournalModel(handle, expenses, harvests, sales) {
     private var cycle: UUID? = null
 
     fun load(id: UUID) {
@@ -266,6 +266,7 @@ abstract class JournalModel internal constructor(
     private val handle: SavedStateHandle,
     private val costs: ExpenseRepository,
     private val collections: HarvestRepository,
+    private val sold: SaleRepository,
 ) : ViewModel() {
     private val ui = MutableStateFlow(JournalState(filter = handle["filter"] ?: ExpenseFilter(),
         mode = handle["journalMode"] ?: JournalMode.ALL, query = handle["query"] ?: "",
@@ -276,13 +277,18 @@ abstract class JournalModel internal constructor(
     private var job: Job? = null
     internal abstract fun sources(): Flow<JournalSource>
 
-    internal fun savedRow(saved: OperationOutcome.Saved): Flow<JournalRow?> = flow {
-        when (saved.kind) {
-            OperationOutcome.Kind.Expense -> costs.observeDetailsById(saved.id).collect {
-                emit(it?.let(JournalRow::Cost))
+    internal fun savedRow(saved: OperationOutcome.Recorded): Flow<JournalRow?> = flow {
+        when (saved) {
+            is OperationOutcome.SaleSaved -> sold.observeById(saved.sale.id).collect {
+                emit(it?.let(JournalRow::Sold))
             }
-            OperationOutcome.Kind.Harvest -> collections.observeDetailsById(saved.id).collect {
-                emit(it?.let(JournalRow::Collection))
+            is OperationOutcome.Saved -> when (saved.kind) {
+                OperationOutcome.Kind.Expense -> costs.observeDetailsById(saved.id).collect {
+                    emit(it?.let(JournalRow::Cost))
+                }
+                OperationOutcome.Kind.Harvest -> collections.observeDetailsById(saved.id).collect {
+                    emit(it?.let(JournalRow::Collection))
+                }
             }
         }
     }.catch {

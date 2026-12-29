@@ -16,6 +16,7 @@ import com.example.agroledger.feature.sale.SaleMode
 import com.example.agroledger.feature.sale.SaleOperation
 import com.example.agroledger.feature.sale.SaleOutcome
 import com.example.agroledger.feature.sale.SaleSource
+import com.example.agroledger.feature.sale.base
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID.randomUUID
@@ -110,7 +111,10 @@ class SaleNavigationTest {
         }
         val conditions = ExpenseFilter(season.id, randomUUID(), randomUUID(), ExpenseType.SELLING,
             from = LocalDate.EPOCH.plusDays(2))
-        assertNull(sale.reason(season.id, state.copy(mode = JournalMode.SALES, filter = conditions, query = "нет")))
+        assertEquals(R.string.op_filtered,
+            sale.reason(season.id, state.copy(mode = JournalMode.SALES, filter = conditions, query = "нет")))
+        assertNull(sale.reason(null, state))
+        assertNull(sale.reason(season.id, state.copy(season = season.copy(id = randomUUID()))))
         assertEquals(R.string.op_mode, sale.reason(season.id, state.copy(filter = conditions)))
         val history = JournalState(fixed = position, mode = JournalMode.EXPENSES)
         assertEquals(R.string.op_mode, sale.reason(season.id, history, cycle.id))
@@ -119,6 +123,12 @@ class SaleNavigationTest {
         assertEquals(R.string.sale_saved_other, sale.reason(randomUUID()))
         assertEquals("Осень", (sale.saved as OperationOutcome.SaleSaved).sale.seasonName)
         val labels = JournalLabels("Р", "У", "П", "С", "Продажа")
+        val verified = SaveNotice(nav.root, OperationOutcome.SaleSaved(created.copy(base = saleRow.row.base())))
+        val query = state.copy(mode = JournalMode.SALES, query = "текст")
+        assertNull(verified.rowReason(query, labels, expenseRow))
+        assertNull(verified.rowReason(query, labels, harvestRow))
+        assertEquals(R.string.journal_outside_search, verified.rowReason(query, labels, saleRow))
+        assertNull(sale.rowReason(query, labels, saleRow))
         assertNull(sale.searchReason("текст", labels, null))
         assertNull(expense.searchReason("текст", labels, saleRow))
         assertNull(harvest.searchReason("текст", labels, saleRow))

@@ -24,6 +24,7 @@ sealed interface SaleOutcome : Serializable {
         val id: UUID,
         val source: SaleSource,
         val seasonName: String,
+        val base: SaleBase? = null,
     ) : SaleOutcome
 }
 

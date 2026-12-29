@@ -1,6 +1,11 @@
 package com.example.agroledger.feature.expense
 
 import com.example.agroledger.feature.operation.OperationOutcome
+import com.example.agroledger.feature.navigation.SaveNotice
+import com.example.agroledger.feature.productioncycle.Read
+import com.example.agroledger.feature.sale.SaleOperation
+import com.example.agroledger.feature.sale.SaleOutcome
+import com.example.agroledger.feature.sale.base
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -130,6 +135,149 @@ class ExpensePresentationTest {
             it.localize(labels)
             it.load(position.id)
         }
+    }
+
+    private fun saleNotice(record: SaleRecord): SaveNotice {
+        val base = record.base()
+        return SaveNotice(Any(), OperationOutcome.SaleSaved(SaleOutcome.Completed(
+            SaleOperation.UPDATED, record.entry.sale.id, base.source, record.source.seasonName, base)))
+    }
+
+    @Test fun saleNoticeUsesInclusivePeriodBeforeSearchAndOnlyAppliedConditions() = runTest(dispatcher) {
+        val vm = operations()
+        vm.localize(labels)
+        runCurrent()
+        val date = today.minusYears(1)
+        val record = sold(date = date, comment = "я".repeat(200) + " Оптовая\n партия")
+        val notice = saleNotice(record)
+        val filter = ExpenseFilter(a.id, first.id, category.id, item.type)
+        val s = vm.state.value.copy(filter = filter, editing = filter.copy(cycle = randomUUID(), from = today))
+        assertTrue(s.ready)
+        assertFalse(notice.needsRow(a.id, s.copy(query = "   ")))
+        assertNull(notice.reason(a.id, s))
+        val row = JournalRow.Sold(record)
+        for (term in listOf("", " ", " лУк ", "белый   ранНИЙ", "продАжа", "ОПТОВАЯ партия")) {
+            assertNull(notice.rowReason(s.copy(query = term), labels, row))
+        }
+        val missing = s.copy(query = "рынок")
+        assertTrue(notice.needsRow(a.id, missing))
+        val saved = (notice.saved as OperationOutcome.SaleSaved).sale
+        val legacy = SaveNotice(Any(), OperationOutcome.SaleSaved(saved.copy(base = null)))
+        assertFalse(legacy.needsRow(a.id, missing))
+        assertNull(legacy.rowReason(missing, labels, row))
+        assertFalse(notice.needsRow(null, missing))
+        assertFalse(notice.needsRow(b.id, missing))
+        assertFalse(notice.needsRow(a.id, missing.copy(season = b)))
+        assertFalse(notice.needsRow(a.id, missing.copy(filter = filter.copy(season = b.id))))
+        assertFalse(notice.needsRow(a.id, missing.copy(sales = Read())))
+        assertFalse(notice.needsRow(a.id, missing.copy(sales = Read(loading = false, failed = true))))
+        val before = date.minusDays(1)
+        val after = date.plusDays(1)
+        for (period in listOf(filter.copy(from = date), filter.copy(to = date), filter.copy(from = date, to = date),
+            filter.copy(from = before, to = date), filter.copy(from = date, to = after))) {
+            assertTrue(notice.needsRow(a.id, s.copy(filter = period)))
+            assertNull(notice.rowReason(s.copy(filter = period), labels, row))
+            assertEquals(R.string.journal_outside_search, notice.rowReason(missing.copy(filter = period), labels, row))
+        }
+        for (period in listOf(filter.copy(from = after), filter.copy(to = before),
+            filter.copy(from = after, to = today), filter.copy(from = before, to = before))) {
+            val outside = missing.copy(filter = period)
+            assertNull(notice.reason(a.id, outside))
+            assertNull(notice.rowReason(outside, labels, null))
+            assertEquals(R.string.op_filtered, notice.rowReason(outside, labels, row))
+        }
+    }
+
+    @Test fun saleNoticeWithdrawsReasonOnMismatchDeletionOrReadErrorInEitherScope() = runTest(dispatcher) {
+        val record = sold(comment = "партия", revision = 4)
+        val notice = saleNotice(record)
+        val log = operations().also { it.localize(labels) }
+        val history = history(first)
+        runCurrent()
+        for (model in listOf(log, history)) {
+            model.search("рынок")
+            val state = model.state.value
+            assertTrue(notice.needsRow(a.id, state))
+            assertTrue(state.rows.isEmpty())
+            val stream = MutableSharedFlow<Result<SaleRecord?>>()
+            val reads = mutableListOf<UUID>()
+            sales.byId = { id -> reads += id; stream.map { it.getOrThrow() } }
+            val reasons = mutableListOf<Int?>()
+            val job = launch {
+                model.savedRow(notice.saved).collect { reasons += notice.rowReason(state, labels, it) }
+            }
+            runCurrent()
+            assertEquals(listOf(item.id), reads)
+            assertTrue(reasons.isEmpty())
+            suspend fun checkEmission(value: SaleRecord?, expected: Int?) {
+                val count = reasons.size
+                stream.emit(Result.success(value))
+                runCurrent()
+                assertEquals(count + 1, reasons.size)
+                assertEquals(expected, reasons.last())
+            }
+            checkEmission(null, null)
+            val different = listOf(
+                record.copy(entry = record.entry.copy(sale = record.entry.sale.copy(id = randomUUID()))),
+                record.copy(source = record.source.copy(cycle = first.copy(cropId = randomUUID()))),
+                record.copy(source = record.source.copy(cycle = first.copy(seasonId = b.id))),
+                record.copy(entry = record.entry.copy(sale = record.entry.sale.copy(cycleId = second.id))),
+                record.copy(entry = record.entry.copy(revision = 5)),
+                record.copy(entry = record.entry.copy(sale = record.entry.sale.copy(comment = "замена"))),
+                null,
+            )
+            for (other in different) {
+                checkEmission(record, R.string.journal_outside_search)
+                checkEmission(other, null)
+            }
+            checkEmission(record, R.string.journal_outside_search)
+            checkEmission(record.copy(source = record.source.copy(cropName = "Рынок")), null)
+            checkEmission(record, R.string.journal_outside_search)
+            checkEmission(record.copy(source = record.source.copy(varietyName = "Рынок")), null)
+            checkEmission(record, R.string.journal_outside_search)
+            stream.emit(Result.failure(IOException()))
+            runCurrent()
+            assertTrue(job.isCompleted)
+            assertNull(reasons.last())
+            assertEquals(0, stream.subscriptionCount.value)
+            assertEquals(listOf(item.id), reads)
+        }
+    }
+
+    @Test fun replacingSaleNoticeCancelsPendingReadEvenForSameIdAndVersion() = runTest(dispatcher) {
+        val record = sold()
+        val old = saleNotice(record)
+        val next = saleNotice(record)
+        assertEquals(old.saved, next.saved)
+        assertNotSame(old, next)
+        val model = operations().also { it.localize(labels) }
+        runCurrent()
+        model.search("другое")
+        val pending = CompletableDeferred<SaleRecord>()
+        val current = CompletableDeferred<SaleRecord>()
+        val requests = ArrayDeque(listOf(pending, current))
+        val stopped = mutableListOf<Throwable?>()
+        sales.byId = { flow { emit(requests.removeFirst().await()) }.onCompletion { stopped += it } }
+        val reasons = mutableListOf<Int?>()
+        fun collect(notice: SaveNotice) = launch {
+            model.savedRow(notice.saved).collect { reasons += notice.rowReason(model.state.value, labels, it) }
+        }
+        val firstRead = collect(old)
+        runCurrent()
+        firstRead.cancelAndJoin()
+        assertTrue(stopped.single() is CancellationException)
+        val secondRead = collect(next)
+        pending.complete(record)
+        runCurrent()
+        assertTrue(reasons.isEmpty())
+        current.complete(record)
+        secondRead.join()
+        assertEquals(listOf(R.string.journal_outside_search), reasons)
+        sales.byId = { flow { throw CancellationException() } }
+        val cancelled = collect(next)
+        cancelled.join()
+        assertTrue(cancelled.isCancelled)
+        assertEquals(1, reasons.size)
     }
 
     @Test fun equalIdsAcrossFourModesRejectForeignAndInconsistentSales() = runTest(dispatcher) {

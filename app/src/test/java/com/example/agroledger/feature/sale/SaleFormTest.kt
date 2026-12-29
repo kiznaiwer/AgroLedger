@@ -242,6 +242,8 @@ internal class SaleFormTest : SaleFixture() {
         vm.save(vm.s)
         runCurrent()
         assertEquals(SaleInput(sale.id, second.id, KeepOriginal, 200, today, "После"), calls.single().input)
-        assertEquals(SaleOutcome.Completed(SaleOperation.UPDATED, sale.id, SaleSource(second), b.name), vm.s.outcome)
+        val moved = sale.copy(cycleId = second.id, weightGrams = 500, priceKopecksPerKg = 200, comment = "После")
+        assertEquals(SaleOutcome.Completed(SaleOperation.UPDATED, sale.id, SaleSource(second), b.name,
+            SaleRecord(SaleVersion(moved, 8), target).base()), vm.s.outcome)
     }
 }
