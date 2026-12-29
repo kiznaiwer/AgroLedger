@@ -49,7 +49,7 @@ internal class SaveNotice(val source: Any, val saved: OperationOutcome.Recorded)
         if (saved !is OperationOutcome.Saved) return null
         val key = CatalogName.parse(query)?.key ?: return null
         val confirmed = when (row) {
-            null -> false
+            null, is JournalRow.Sold -> false
             is JournalRow.Cost -> with(row.row.expense) {
                 saved.kind == OperationOutcome.Kind.Expense && id == saved.id && row.row.seasonId == saved.season &&
                     cycleId == saved.cycle && date == saved.date && type == saved.type && categoryId == saved.category &&
@@ -67,15 +67,22 @@ internal class SaveNotice(val source: Any, val saved: OperationOutcome.Recorded)
     // missing from the latest independent Room emission proves nothing.
     fun reason(season: UUID?, journal: JournalState? = null, cycle: UUID? = null): Int? {
         if (saved is OperationOutcome.SaleSaved) {
-            return R.string.sale_saved_other.takeIf { season != saved.sale.source.season }
+            val target = saved.sale.source
+            if (season != target.season) return R.string.sale_saved_other
+            if (journal == null) return null
+            val fixed = cycle ?: journal.fixed?.cycle?.id
+            if (fixed != null && fixed != target.cycle) return R.string.op_other_cycle
+            return R.string.op_mode.takeIf { journal.seasonId == target.season && !journal.mode.sales }
         }
         val saved = saved as OperationOutcome.Saved
         if (season != null && season != saved.season) return R.string.op_other_season
         if (cycle != null && cycle != saved.cycle) return R.string.op_other_cycle
         if (journal == null || journal.seasonId != saved.season) return null
-        val expense = saved.kind == OperationOutcome.Kind.Expense
-        if ((expense && journal.mode == JournalMode.HARVEST) ||
-            (!expense && journal.mode == JournalMode.EXPENSES)) return R.string.op_mode
+        val visible = when (saved.kind) {
+            OperationOutcome.Kind.Expense -> journal.mode.expenses
+            OperationOutcome.Kind.Harvest -> journal.mode.harvests
+        }
+        if (!visible) return R.string.op_mode
         val filter = journal.applied
         return R.string.op_filtered.takeIf {
             (filter.cycle != null && filter.cycle != saved.cycle) ||
@@ -108,7 +115,7 @@ internal fun SavedMessage(
                 else -> str(R.string.sale_saved)
             }
             Text(title, style = MaterialTheme.typography.titleMedium)
-            if (sale == null && reason != null) Text(str(reason))
+            if (reason != null && reason != R.string.sale_saved_other) Text(str(reason))
             TextButton({
                 if (available() && nav.notice === notice) open(notice.route)
             }, Modifier.heightIn(min = Spacing.touchTarget)) { Text(str(R.string.op_open)) }

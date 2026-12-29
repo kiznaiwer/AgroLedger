@@ -26,7 +26,6 @@ import com.example.agroledger.feature.season.displayText
 import com.example.agroledger.ui.components.Metric
 import com.example.agroledger.ui.formatting.formatMass
 import com.example.agroledger.ui.theme.Spacing
-import java.util.UUID
 
 // Also used by the I05 confirmation. Its complete contents must remain available.
 @Composable
@@ -41,23 +40,32 @@ internal fun ExpenseInfo(row: ExpenseDetails) {
 
 @Composable
 internal fun journalLabels() = JournalLabels(str(R.string.journal_expense), str(R.string.journal_harvest),
-    ExpenseType.PRODUCTION.label(), ExpenseType.SELLING.label())
+    ExpenseType.PRODUCTION.label(), ExpenseType.SELLING.label(), str(R.string.journal_sale))
 
 @Composable
 internal fun JournalModes(s: JournalState, editor: FilterEditor) {
     val generation = editor.generation
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s2)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s1)) {
         JournalMode.entries.forEach { mode ->
             val label = when (mode) {
                 JournalMode.ALL -> R.string.any_choice
                 JournalMode.EXPENSES -> R.string.journal_expenses
                 JournalMode.HARVEST -> R.string.journal_harvest
+                JournalMode.SALES -> R.string.journal_sales
             }
             key(editor, generation, s.inputOwner) {
-                FilterChip(s.mode == mode, {
+                val selected = s.mode == mode
+                val colors = MaterialTheme.colorScheme
+                Surface(selected = selected, onClick = {
                     if (generation === editor.generation && editor.current(s)) editor.vm.select(mode)
-                }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), label = { Text(str(label)) },
-                    leadingIcon = if (s.mode == mode) ({ Text(str(R.string.journal_selected)) }) else null)
+                }, shape = MaterialTheme.shapes.small,
+                    color = if (selected) colors.secondaryContainer else colors.surfaceVariant) {
+                    Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = Spacing.s2),
+                        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                        if (selected) Text(str(R.string.journal_selected), style = MaterialTheme.typography.labelLarge)
+                        Text(str(label), style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
         }
     }
@@ -154,6 +162,7 @@ private fun ActiveConditions(s: JournalState, editor: FilterEditor, generation: 
 private fun JournalTotals(s: JournalState, editor: FilterEditor, generation: Any) {
     val totals = s.expenses.data?.totals
     val mass = s.harvests.data?.totalGrams
+    val sales = s.sales.data
     val action = str(if (s.expanded) R.string.journal_collapse else R.string.journal_expand)
     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
         Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClickLabel = action) {
@@ -166,17 +175,20 @@ private fun JournalTotals(s: JournalState, editor: FilterEditor, generation: Any
                 Text(if (s.expanded) "▴" else "▾", Modifier.clearAndSetSemantics {})
             }
             val style = if (s.expanded) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium
-            if (totals != null) {
-                Text(str(R.string.journal_cost_sum, money(totals.totalKopecks)), style = style)
-                if (s.expanded && s.mode == JournalMode.EXPENSES) {
-                    Text(str(R.string.journal_production_sum, money(totals.productionKopecks)), style = style)
-                    Text(str(R.string.journal_selling_sum, money(totals.sellingKopecks)), style = style)
-                }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s3)) {
+                if (totals != null) Text(str(R.string.journal_cost_sum, money(totals.totalKopecks)), style = style)
+                if (sales != null) Text(str(R.string.journal_sold, formatMass(sales.totals.totalGrams)), style = style)
+                if (mass != null) Text(str(R.string.journal_mass_sum, formatMass(mass)), style = style)
+                if (sales != null) Text(str(R.string.journal_revenue, money(sales.totals.totalKopecks)), style = style)
             }
-            if (mass != null) Text(str(R.string.journal_mass_sum, formatMass(mass)), style = style)
+            if (s.expanded && s.mode == JournalMode.EXPENSES && totals != null) {
+                Text(str(R.string.journal_production_sum, money(totals.productionKopecks)), style = style)
+                Text(str(R.string.journal_selling_sum, money(totals.sellingKopecks)), style = style)
+            }
             if (s.expanded && s.mode == JournalMode.ALL) {
                 Text(str(R.string.journal_breakdown, s.expenses.data!!.items.size, s.harvests.data!!.items.size))
             }
+            if (s.expanded && sales != null) Text(str(R.string.journal_sales_count, sales.items.size))
             if (s.expanded && s.mode == JournalMode.HARVEST && s.rows.isNotEmpty()) {
                 Text(str(R.string.journal_span, s.rows.last().date.displayText(), s.rows.first().date.displayText()))
             }
@@ -186,13 +198,14 @@ private fun JournalTotals(s: JournalState, editor: FilterEditor, generation: Any
         JournalMode.ALL -> R.string.journal_empty
         JournalMode.EXPENSES -> R.string.no_expenses
         JournalMode.HARVEST -> R.string.details_no_harvest
+        JournalMode.SALES -> R.string.journal_no_sales
     }))
 }
 
 internal fun LazyListScope.journalRows(
-    editor: FilterEditor, s: JournalState, edit: (UUID) -> Unit, editHarvest: (UUID) -> Unit,
+    editor: FilterEditor, s: JournalState, edit: (JournalRow) -> Unit,
 ) {
-    if (!s.ready || s.positions.isEmpty()) return
+    if (!s.ready || (s.positions.isEmpty() && !s.mode.sales)) return
     item("summary") {
         val generation = editor.generation
         key(editor, generation, s.selectionOwner) { Column { JournalTotals(s, editor, generation) } }
@@ -209,10 +222,7 @@ internal fun LazyListScope.journalRows(
             key(editor, generation, s.selectionOwner) {
                 OperationRow(entry) {
                     if (generation === editor.generation && editor.selection(s) && entry in editor.vm.state.value.rows) {
-                        when (entry) {
-                            is JournalRow.Cost -> edit(entry.row.expense.id)
-                            is JournalRow.Collection -> editHarvest(entry.row.harvest.id)
-                        }
+                        edit(entry)
                     }
                 }
             }
@@ -225,7 +235,11 @@ internal fun OperationRow(entry: JournalRow, showDate: Boolean = false, open: ()
     @Composable fun title(kind: String, value: String) {
         if (showDate && value.length > 14) Metric(kind, value) else RowTitle(kind, value)
     }
-    val label = str(if (entry is JournalRow.Cost) R.string.edit_expense else R.string.journal_edit_harvest)
+    val label = str(when (entry) {
+        is JournalRow.Cost -> R.string.edit_expense
+        is JournalRow.Collection -> R.string.journal_edit_harvest
+        is JournalRow.Sold -> R.string.journal_edit_sale
+    })
     Column(Modifier.testTag(entry.key).fillMaxWidth().heightIn(min = 56.dp)
         .clickable(onClickLabel = label, onClick = open)) {
         if (showDate) Text(entry.date.displayText(), style = MaterialTheme.typography.labelLarge)
@@ -241,6 +255,28 @@ internal fun OperationRow(entry: JournalRow, showDate: Boolean = false, open: ()
                 title(str(R.string.journal_harvest), formatMass(harvest.weightGrams))
                 Text(positionName(cropName, varietyName), style = MaterialTheme.typography.bodyMedium)
                 Preview(harvest.comment)
+            }
+            is JournalRow.Sold -> with(entry.row) {
+                val sale = this.entry.sale
+                title(str(R.string.journal_sale), money(sale.amountKopecks.toBigInteger()))
+                Text(positionName(source.cropName, source.varietyName), style = MaterialTheme.typography.bodyMedium)
+                val price = str(R.string.journal_sale_price, money(sale.priceKopecksPerKg.toBigInteger()))
+                val mass = formatMass(sale.weightGrams)
+                val style = MaterialTheme.typography.bodyMedium
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (maxWidth < 312.dp || LocalDensity.current.fontScale > 1.15f || price.length > 24) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Text(mass, Modifier.fillMaxWidth(), style = style)
+                            Text(price, Modifier.fillMaxWidth(), style = style)
+                        }
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.s3)) {
+                            Text(mass, style = style)
+                            Text(price, style = style)
+                        }
+                    }
+                }
+                Preview(sale.comment)
             }
         }
         HorizontalDivider()
@@ -266,7 +302,7 @@ private fun Preview(comment: String?) {
 @Composable
 internal fun HistoryScreen(
     s: JournalState, filters: FilterEditor, modifier: Modifier, back: () -> Unit,
-    edit: (UUID) -> Unit, editHarvest: (UUID) -> Unit,
+    edit: (JournalRow) -> Unit,
 ) {
     val list = rememberLazyListState()
     TextButton(back) { Text(str(R.string.back)) }
@@ -290,7 +326,7 @@ internal fun HistoryScreen(
                 }
             }
         }
-        journalRows(filters, s, edit, editHarvest)
+        journalRows(filters, s, edit)
     }
     FilterDialog(filters, s)
 }

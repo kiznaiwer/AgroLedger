@@ -1,4 +1,12 @@
 <resources>
+    <string name="journal_sales">Продажи</string>
+    <string name="journal_sale">Продажа</string>
+    <string name="journal_edit_sale">Редактировать продажу</string>
+    <string name="journal_sale_price">Цена: %1$s/кг</string>
+    <string name="journal_sold">Продано: %1$s</string>
+    <string name="journal_revenue">Выручка: %1$s</string>
+    <string name="journal_sales_count">Записей продаж — %1$d</string>
+    <string name="journal_no_sales">Продаж пока нет</string>
     <string name="journal_expenses">Расходы</string>
     <string name="journal_harvest">Урожай</string>
     <string name="journal_expense">Расход</string>

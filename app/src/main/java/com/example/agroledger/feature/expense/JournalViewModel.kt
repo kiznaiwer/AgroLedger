@@ -19,7 +19,12 @@ import javax.inject.Inject
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-enum class JournalMode { ALL, EXPENSES, HARVEST }
+enum class JournalMode(val expenses: Boolean, val harvests: Boolean, val sales: Boolean) {
+    ALL(true, true, true),
+    EXPENSES(true, false, false),
+    HARVEST(false, true, false),
+    SALES(false, false, true),
+}
 
 sealed class JournalRow(val date: LocalDate, val createdAt: Instant, val key: String) {
     data class Cost(val row: ExpenseDetails) : JournalRow(
@@ -27,6 +32,9 @@ sealed class JournalRow(val date: LocalDate, val createdAt: Instant, val key: St
     )
     data class Collection(val row: HarvestDetails) : JournalRow(
         row.harvest.date, row.harvest.createdAt, "harvest:${row.harvest.id}"
+    )
+    data class Sold(val row: SaleRecord) : JournalRow(
+        row.entry.sale.date, row.entry.sale.createdAt, "sale:${row.entry.sale.id}"
     )
 }
 
@@ -51,6 +59,7 @@ data class ExpenseFilter(
 
     internal fun accepts(item: Expense) = matches(item.cycleId, item.date) &&
         (category == null || category == item.categoryId) && (type == null || type == item.type)
+    internal fun accepts(item: Sale) = matches(item.cycleId, item.date)
     internal fun accepts(item: Harvest) = matches(item.cycleId, item.date)
 
     fun applyTo(list: ExpenseList) = if (!active) list else ExpenseList(list.items.filter { accepts(it.expense) })
@@ -66,6 +75,7 @@ data class JournalState(
     val categories: List<ExpenseCategory> = emptyList(),
     val expenses: Read<ExpenseList> = Read(),
     val harvests: Read<HarvestList> = Read(),
+    val sales: Read<Sales> = Read(),
     val rows: List<JournalRow> = emptyList(),
     val empty: Boolean = false,
     val filter: ExpenseFilter = ExpenseFilter(),
@@ -81,14 +91,14 @@ data class JournalState(
 ) {
     val seasonId get() = season?.id ?: fixed?.cycle?.seasonId
     val applied get() = filter.forMode(mode)
-    val failed get() = expenses.failed || harvests.failed
-    val loading get() = expenses.loading || harvests.loading
+    val failed get() = expenses.failed || harvests.failed || sales.failed
+    val loading get() = expenses.loading || harvests.loading || sales.loading
     val ready get() = seasonId != null && !failed && !loading
     val oversized get() = query.length > 32768
 }
 
 internal data class JournalLabels(
-    val expense: String, val harvest: String, val production: String, val selling: String,
+    val expense: String, val harvest: String, val production: String, val selling: String, val sale: String,
 ) {
     fun matches(row: JournalRow, key: String): Boolean {
         fun any(vararg fields: String?) = fields.any {
@@ -105,6 +115,9 @@ internal data class JournalLabels(
             is JournalRow.Collection -> with(row.row) {
                 any(cropName, varietyName, this@JournalLabels.harvest, harvest.comment)
             }
+            is JournalRow.Sold -> with(row.row) {
+                any(source.cropName, source.varietyName, sale, entry.sale.comment)
+            }
         }
     }
 }
@@ -118,20 +131,20 @@ internal data class JournalSource(
     val categories: Read<List<ExpenseCategory>> = Read(),
     val expenses: Read<ExpenseList> = Read(),
     val harvests: Read<HarvestList> = Read(),
+    val sales: Read<Sales> = Read(),
 ) {
     val id get() = season?.id ?: fixed?.cycle?.seasonId
 
     fun render(s: JournalState, labels: JournalLabels?): JournalState {
-        val showExpenses = s.mode != JournalMode.HARVEST
-        val showHarvests = s.mode != JournalMode.EXPENSES
-        val required = listOfNotNull(positions, categories.takeIf { s.mode == JournalMode.EXPENSES },
-            expenses.takeIf { showExpenses }, harvests.takeIf { showHarvests })
+        val mode = s.mode
+        val required = listOfNotNull(positions, categories.takeIf { mode == JournalMode.EXPENSES },
+            expenses.takeIf { mode.expenses }, harvests.takeIf { mode.harvests }, sales.takeIf { mode.sales })
         val failed = required.any { it.failed }
         val key = CatalogName.parse(s.query)?.key
         val loading = message == null && !failed && (required.any { it.loading } || (key != null && labels == null))
         val ready = id != null && !loading && !failed
-        val costs = expenses.data?.takeIf { ready && showExpenses }
-        val collections = harvests.data?.takeIf { ready && showHarvests }
+        val costs = expenses.data?.takeIf { ready && mode.expenses }
+        val collections = harvests.data?.takeIf { ready && mode.harvests }
         val filter = s.applied
         fun belongs(seasonId: UUID, cycle: UUID) = seasonId == id && (fixed == null || fixed.cycle.id == cycle)
         fun matches(row: JournalRow) = key == null || requireNotNull(labels).matches(row, key)
@@ -150,15 +163,29 @@ internal data class JournalSource(
                 filter.accepts(it.harvest) && matches(JournalRow.Collection(it))
             })
         }
+        val visibleSales = sales.data?.takeIf { ready && mode.sales }?.let { list ->
+            val cycles = positions.data.orEmpty().mapTo(mutableSetOf()) { it.cycle.id }
+            val items = list.items.filter { record ->
+                val cycle = record.source.cycle
+                val sale = record.entry.sale
+                if (!belongs(cycle.seasonId, cycle.id) || cycle.id != sale.cycleId || cycle.id !in cycles) {
+                    return@filter false
+                }
+                empty = false
+                filter.accepts(sale) && matches(JournalRow.Sold(record))
+            }
+            Sales(items, SaleTotals.calculate(items.map { it.entry.sale }))
+        }
         val rows = buildList<JournalRow> {
             visibleCosts?.items?.mapTo(this) { JournalRow.Cost(it) }
             visibleCollections?.items?.mapTo(this) { JournalRow.Collection(it) }
+            visibleSales?.items?.mapTo(this) { JournalRow.Sold(it) }
             sortWith(chronology)
         }
         return s.copy(season = season, fixed = fixed, message = message,
             positions = positions.data.orEmpty(), categories = categories.data.orEmpty(),
             expenses = Read(visibleCosts, loading, failed), harvests = Read(visibleCollections, loading, failed),
-            rows = rows, empty = empty, editor = s.editor.takeIf { ready },
+            sales = Read(visibleSales, loading, failed), rows = rows, empty = empty, editor = s.editor.takeIf { ready },
             editing = s.editing.takeIf { ready }, invalidPeriod = ready && s.invalidPeriod)
     }
 }
@@ -171,6 +198,7 @@ class JournalViewModel @Inject constructor(
     private val categories: ExpenseCategoryRepository,
     private val expenses: ExpenseRepository,
     private val harvests: HarvestRepository,
+    private val sales: SaleRepository,
     handle: SavedStateHandle,
 ) : JournalModel(handle, expenses, harvests) {
     init { retry() }
@@ -188,11 +216,12 @@ class JournalViewModel @Inject constructor(
                     else -> R.string.stale
                 }))
                 combine(read { cycles.observeDetails(season.id) }, read { categories.observeCategories() },
-                    read { expenses.observeBySeason(season.id) }, read { harvests.observeBySeason(season.id) }
-                ) { positions, names, costs, collections ->
+                    read { expenses.observeBySeason(season.id) }, read { harvests.observeBySeason(season.id) },
+                    read { sales.observeBySeason(season.id) }
+                ) { positions, names, costs, collections, sold ->
                     JournalSource(season = season, positions = positions.copy(
                         data = positions.data?.filter { it.cycle.seasonId == season.id }),
-                        categories = names, expenses = costs, harvests = collections)
+                        categories = names, expenses = costs, harvests = collections, sales = sold)
                 }
             }
 }
@@ -203,6 +232,7 @@ internal class HistoryViewModel @Inject constructor(
     private val categories: ExpenseCategoryRepository,
     private val expenses: ExpenseRepository,
     private val harvests: HarvestRepository,
+    private val sales: SaleRepository,
     handle: SavedStateHandle,
 ) : JournalModel(handle, expenses, harvests) {
     private var cycle: UUID? = null
@@ -223,9 +253,10 @@ internal class HistoryViewModel @Inject constructor(
                 message = R.string.missing.takeUnless { position.failed || position.loading },
                 positions = Read(loading = position.loading, failed = position.failed)))
             combine(read { categories.observeCategories() }, read { expenses.observeByCycle(id) },
-                read { harvests.observeByCycle(id) }) { names, costs, collections ->
+                read { harvests.observeByCycle(id) }, read { sales.observeByCycle(id) }
+            ) { names, costs, collections, sold ->
                 JournalSource(fixed = row, positions = Read(listOf(row), loading = false),
-                    categories = names, expenses = costs, harvests = collections)
+                    categories = names, expenses = costs, harvests = collections, sales = sold)
             }
         }
     }
@@ -254,7 +285,10 @@ abstract class JournalModel internal constructor(
                 emit(it?.let(JournalRow::Collection))
             }
         }
-    }.catch { emit(null) }
+    }.catch {
+        if (it is CancellationException) throw it
+        emit(null)
+    }
 
     fun retry() {
         job?.cancel()

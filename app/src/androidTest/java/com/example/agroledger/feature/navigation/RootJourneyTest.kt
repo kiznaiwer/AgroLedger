@@ -35,6 +35,7 @@ import com.example.agroledger.data.local.catalogCallback
 import com.example.agroledger.data.repository.*
 import com.example.agroledger.di.SeasonDataModule
 import com.example.agroledger.domain.model.ExpenseType
+import com.example.agroledger.domain.validation.Manual
 import com.example.agroledger.domain.repository.*
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -993,11 +994,121 @@ class RootJourneyTest {
         find(hasSetTextAction() and hasText("Строка 0"))
         see("Всего расходов: 1,00 BYN")
         assertEquals(before, offset(), 0.001f)
+        see("В этом режиме журнала записи такого типа скрыты.")
         compose.onNodeWithText("Запись не подходит под выбранные фильтры журнала.").assertDoesNotExist()
         assertEquals(1000L, runBlocking { sales.observeBySeason(season).first().items.single().entry.sale.weightGrams })
         tap("Фильтры")
         find(dialogAction("Производственный")).assertIsSelected()
         dialog("Отмена")
+    }
+
+    @Test fun soldOutSaleEditFromJournalAndDeleteFromHistoryPreserveFiltersAndRejectOldClicks() {
+        val season = seed(costs = 1)
+        val cost = runBlocking { expenses.observeBySeason(season).first().items.first().expense }
+        val id = cost.id
+        val cycle = cost.cycleId
+        runBlocking {
+            val now = clock.instant()
+            db.harvestDao().insert(HarvestInput(id, cycle, 2000, cost.date, "Сбор").toEntity(now, now))
+            val input = SaleInput(id, cycle, Manual(2000), 260, cost.date, "Рынок утром")
+            assertTrue(sales.create(input) is SaleResult.Success)
+            assertEquals(0.toBigInteger(), sales.observeStock(setOf(cycle)).first()[cycle])
+        }
+        selection.value = season
+        see("Позиции: 1")
+        tap("Журнал")
+        tap("Продажи")
+        tap("Фильтры")
+        dialog("Позиция: Все")
+        dialog("Картофель · Без сорта")
+        dialog("Применить")
+        type(searchField, "рынок")
+        val tag = hasTestTag("sale:$id") and hasClickAction()
+        val chip = hasContentDescription("Снять фильтр Позиция: Картофель · Без сорта")
+        fun rowAction(): () -> Boolean {
+            find(list).performScrollToNode(tag)
+            return capture(tag and hasText("Рынок утром") and hasText("Продажа"))
+        }
+        see("Выручка: 5,20 BYN")
+        val oldMode = rowAction()
+        find(list).performScrollToIndex(0)
+        tap("Расходы")
+        tap("Продажи")
+        compose.runOnIdle { oldMode() }
+        selected("Журнал")
+        find(chip)
+        val underDialog = rowAction()
+        find(list).performScrollToIndex(0)
+        tap("Фильтры")
+        compose.runOnIdle { underDialog() }
+        dialog("Отмена")
+        compose.runOnIdle { underDialog() }
+        val edit = rowAction()
+        compose.runOnIdle { edit(); edit() }
+        see("Редактирование продажи")
+        find(hasSetTextAction() and hasText("Рынок утром"))
+        type("Цена, BYN/кг", "3")
+        saleTap("Сохранить")
+        see("Продажа записана")
+        compose.runOnIdle { edit() }
+        selected("Журнал")
+        find(list).performScrollToIndex(0)
+        find(hasText("Продажи") and isSelected())
+        find(hasSetTextAction() and hasText("рынок"))
+        find(chip)
+        find(list).performScrollToNode(hasText("Выручка: 6,00 BYN"))
+        see("Продано: 0,002 т")
+        runBlocking {
+            val version = sales.observeById(id).first()!!.entry
+            assertEquals(2L, version.revision)
+            assertEquals(600L, version.sale.amountKopecks)
+            assertEquals(300L, version.sale.priceKopecksPerKg)
+            assertEquals(cost, expenses.observeById(id).first())
+            assertEquals(2000L, harvests.observeById(id).first()!!.weightGrams)
+        }
+        tap("Культуры")
+        tap("Без сорта")
+        tap("История")
+        find(hasText("Все") and isSelected())
+        see("Выручка: 6,00 BYN")
+        type(searchField, "утром")
+        val cancel = rowAction()
+        compose.runOnIdle { cancel() }
+        see("Редактирование продажи")
+        find(hasSetTextAction() and hasText("Рынок утром"))
+        tap("Назад")
+        see("История")
+        compose.runOnIdle { cancel() }
+        val delete = rowAction()
+        compose.runOnIdle { delete(); delete() }
+        see("Редактирование продажи")
+        saleTap("Удалить продажу")
+        find(hasText("6,00 BYN") and hasAnyAncestor(isDialog()))
+        dialog("Удалить")
+        see("История")
+        see("Ничего не найдено")
+        compose.runOnIdle { delete(); edit() }
+        find(hasSetTextAction() and hasText("утром"))
+        see("Выручка: 0,00 BYN")
+        compose.onNode(tag).assertDoesNotExist()
+        runBlocking {
+            assertNull(sales.observeById(id).first())
+            assertTrue(sales.observeByCycle(cycle).first().items.isEmpty())
+            assertTrue(sales.observeBySeason(season).first().items.isEmpty())
+            assertEquals(2000.toBigInteger(), sales.observeStock(setOf(cycle)).first()[cycle])
+        }
+        tap("Назад")
+        see("Управление выращиванием")
+        tap("Назад")
+        tap("Журнал")
+        find(list).performScrollToIndex(0)
+        find(hasText("Продажи") and isSelected())
+        find(hasSetTextAction() and hasText("рынок"))
+        find(chip)
+        find(list).performScrollToNode(hasText("Продаж пока нет"))
+        see("Продано: 0 т")
+        see("Выручка: 0,00 BYN")
+        assertEquals(season, selection.value)
     }
 
     @Test fun cardStockRetryAllThenEditAndDeleteRestoresAction() {

@@ -261,9 +261,7 @@ private fun HistoryDestination(nav: Navigator, visit: Visit, id: UUID) {
         if (active() && vm.state.value.editor == null) nav.open(owner, target)
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(horizontal = 16.dp)) {
-        HistoryScreen(s, filters, Modifier.weight(1f), { if (active()) owner.back() },
-            { open(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
-            { open(HarvestRoute(HarvestMode.EDIT, it.toString())) })
+        HistoryScreen(s, filters, Modifier.weight(1f), { if (active()) owner.back() }) { open(it.editRoute()) }
         nav.notice?.takeIf { it.source === visit && s.editor == null }?.let { notice ->
             SavedMessage(nav, notice, notice.journalReason(s.seasonId, vm, s, id),
                 { active() && vm.state.value.editor == null }, { open(it) })

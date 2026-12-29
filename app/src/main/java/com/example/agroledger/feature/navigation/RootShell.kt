@@ -27,9 +27,16 @@ import com.example.agroledger.feature.analytics.AnalyticsScreen
 import com.example.agroledger.feature.analytics.AnalyticsViewModel
 import com.example.agroledger.feature.expense.*
 import com.example.agroledger.feature.harvest.HarvestMode
+import com.example.agroledger.feature.sale.SaleMode
 import com.example.agroledger.feature.productioncycle.*
 import com.example.agroledger.ui.theme.Spacing
 import kotlinx.coroutines.flow.first
+
+internal fun JournalRow.editRoute(): NavKey = when (this) {
+    is JournalRow.Cost -> ExpenseRoute(ExpenseMode.EDIT, row.expense.id.toString())
+    is JournalRow.Collection -> HarvestRoute(HarvestMode.EDIT, row.harvest.id.toString())
+    is JournalRow.Sold -> SaleFormRoute(SaleMode.EDIT, row.entry.sale.id.toString())
+}
 
 internal fun Panel.valid(summary: Overview, journal: JournalState): Boolean {
     if (seasonId == null) return true
@@ -259,10 +266,7 @@ internal fun RootShell(
                                 key(owner, interaction, session, row) {
                                     OperationRow(row, showDate = true) {
                                         if (currentSummary() && latest === session) {
-                                            nav.open(owner, when (row) {
-                                                is JournalRow.Cost -> ExpenseRoute(ExpenseMode.EDIT, row.row.expense.id.toString())
-                                                is JournalRow.Collection -> HarvestRoute(HarvestMode.EDIT, row.row.harvest.id.toString())
-                                            })
+                                            nav.open(owner, row.editRoute())
                                         }
                                     }
                                 }
@@ -285,12 +289,9 @@ internal fun RootShell(
                         }
                     }
                     if (filters != null && sameSeason && summary.positions.data != null) {
-                        fun edit(route: NavKey) {
-                            if (filters.selection(state)) nav.open(owner, route)
+                        journalRows(filters, state) { row ->
+                            if (available() && filters.selection(state)) nav.open(owner, row.editRoute())
                         }
-                        journalRows(filters, state,
-                            { edit(ExpenseRoute(ExpenseMode.EDIT, it.toString())) },
-                            { edit(HarvestRoute(HarvestMode.EDIT, it.toString())) })
                     }
                 }
             }

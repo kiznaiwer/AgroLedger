@@ -95,7 +95,7 @@ class CultureLayoutTest {
         }
         val overview = OverviewViewModel(seasons, store, cycles, expenses, harvests)
         val journal = JournalViewModel(seasons, store, cycles, ExpenseCategoryRepositoryImpl(db),
-            expenses, harvests, SavedStateHandle())
+            expenses, harvests, SaleRepositoryImpl(db) { clock }, SavedStateHandle())
         try {
             compose.waitUntil(15000) {
                 val s = overview.state.value

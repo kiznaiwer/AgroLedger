@@ -56,7 +56,7 @@ class JournalLayoutTest {
 
     private fun fixture(
         large: Boolean, focus: State<Boolean>? = null, collision: Boolean = false, home: Boolean = false,
-        names: Boolean = false, verify: (JournalViewModel) -> Unit,
+        names: Boolean = false, withSales: Boolean = false, verify: (JournalViewModel) -> Unit,
     ) {
         val db = Room.inMemoryDatabaseBuilder(InstrumentationRegistry.getInstrumentation().targetContext,
             AgroLedgerDatabase::class.java).addCallback(catalogCallback).build()
@@ -116,12 +116,25 @@ class JournalLayoutTest {
         val overview = OverviewViewModel(seasons, store, cycles, expenses, mass)
         val analytics = AnalyticsViewModel(seasons, store, CropRepositoryImpl(db), VarietyRepositoryImpl(db),
             cycles, expenses, mass, SavedStateHandle())
+        val realSales = SaleRepositoryImpl(db) { clock }
+        val sales = if (!withSales) realSales else object : SaleRepository by realSales {
+            override fun observeBySeason(seasonId: UUID): Flow<Sales> {
+                check(seasonId == season)
+                val position = ProductionCycleDetails(ProductionCycle(cycle, season, crop, gala, 1500, null,
+                    stamp, stamp), "Картофель", variety, name, SeasonStatus.ACTIVE)
+                fun record(grams: Long, price: Long, day: LocalDate) = SaleRecord(SaleVersion(
+                    Sale(UUID.randomUUID(), cycle, grams, price, day, "Оптовая партия", stamp, stamp), 1), position)
+                val records = listOf(record(Long.MAX_VALUE, 1000, date), record(1000, Long.MAX_VALUE - 1, date.minusDays(1)))
+                return flowOf(Sales(records, SaleTotals.calculate(records.map { it.entry.sale })))
+            }
+        }
         val journal = JournalViewModel(seasons, store, cycles, ExpenseCategoryRepositoryImpl(db),
-            expenses, mass, SavedStateHandle())
+            expenses, mass, sales, SavedStateHandle())
         try {
             compose.waitUntil(15000) {
                 overview.state.value.positions.data?.size == (if (home) 2 else 1) &&
-                    (!home || overview.state.value.latest?.size == 3) && journal.state.value.rows.size == (if (collision) 4 + count else count * 2)
+                    (!home || overview.state.value.latest?.size == 3) && journal.state.value.rows.size ==
+                        (if (collision) 4 + count else count * 2) + (if (withSales) 2 else 0)
             }
             compose.runOnUiThread { compose.activity.enableEdgeToEdge() }
             compose.setContent {
@@ -343,6 +356,59 @@ class JournalLayoutTest {
             assertSame(before.rows, vm.state.value.rows)
             compose.onNodeWithText("Итоги выборки · 10 зап.").performClick()
             assertEquals(before, vm.state.value)
+        }
+    }
+
+    @Test fun salesWrapAt320dpDoubleScaleWithExactTotalsAndEditTarget() = fixture(false, withSales = true) { vm ->
+        val feed = compose.onNode(list)
+        val max = Long.MAX_VALUE.toBigInteger()
+        fun complete(field: String, index: Int?, value: String, wrap: Boolean = false) {
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            val node = compose.onNodeWithText(value, useUnmergedTree = true)
+                .performScrollTo().assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }.fetchSemanticsNode()
+            val layout = layouts.single()
+            val lines = (0 until layout.lineCount).joinToString { line ->
+                "${layout.getLineStart(line)}..${layout.getLineEnd(line)} " +
+                    "(${layout.getLineLeft(line)},${layout.getLineTop(line)}," +
+                    "${layout.getLineRight(line)},${layout.getLineBottom(line)})"
+            }
+            val info = "dark=${config.value.first} index=$index field=$field value=$value " +
+                "size=${layout.size} multiParagraph=${layout.multiParagraph.width} x ${layout.multiParagraph.height} constraints=${layout.layoutInput.constraints} " +
+                "didOverflowWidth=${layout.didOverflowWidth} didOverflowHeight=${layout.didOverflowHeight} " +
+                "lineCount=${layout.lineCount} lines=[$lines] node=${node.boundsInWindow} size=${node.size}"
+            if (field == "mass" || field == "price") Log.i("FR05A08RV02", info)
+            assertEquals(info, 2f, layout.layoutInput.density.fontScale, 0.001f)
+            if (wrap) assertTrue(info, layout.lineCount > 1)
+            assertFalse(info, layout.hasVisualOverflow)
+            assertEquals(info, value.length, layout.getLineEnd(layout.lineCount - 1))
+            for (line in 0 until layout.lineCount) assertFalse(info, layout.isLineEllipsized(line))
+            assertTrue(info, node.boundsInWindow.width + 1 >= node.size.width)
+            assertTrue(info, node.boundsInWindow.height + 1 >= node.size.height)
+        }
+        for (dark in listOf(false, true)) {
+            compose.runOnIdle {
+                vm.select(JournalMode.SALES)
+                config.value = Triple(dark, 320, 2f)
+            }
+            compose.onNodeWithTag("viewport").assertWidthIsEqualTo(320.dp)
+            feed.performScrollToIndex(1)
+            complete("sold", null, "Продано: " + formatMass(max + 1000.toBigInteger()), wrap = true)
+            complete("revenue", null, "Выручка: " + money(max + max - 1.toBigInteger()), wrap = true)
+            val rows = vm.state.value.rows
+            assertEquals(2, rows.size)
+            for ((index, row) in rows.withIndex()) {
+                feed.performScrollToIndex(3 + 2 * index)
+                val tag = hasTestTag(row.key)
+                val sale = (row as JournalRow.Sold).row.entry.sale
+                val amount = money(sale.amountKopecks.toBigInteger())
+                val target = touch(tag and hasClickAction() and hasText("Продажа") and
+                    hasText("Картофель · Гала") and hasText("Оптовая партия") and hasText(amount))
+                assertEquals("Редактировать продажу", target.config[SemanticsActions.OnClick].label)
+                complete("amount", index, amount, wrap = true)
+                complete("mass", index, formatMass(sale.weightGrams), wrap = index == 0)
+                complete("price", index, "Цена: " + money(sale.priceKopecksPerKg.toBigInteger()) + "/кг", wrap = index == 1)
+            }
         }
     }
 

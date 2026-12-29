@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.navigation3.runtime.NavKey
 import com.example.agroledger.R
 import com.example.agroledger.domain.model.*
+import com.example.agroledger.domain.repository.SaleRecord
+import com.example.agroledger.domain.repository.Sales
+import com.example.agroledger.domain.repository.SaleVersion
 import com.example.agroledger.feature.expense.*
 import com.example.agroledger.feature.harvest.HarvestMode
 import com.example.agroledger.feature.operation.OperationOutcome
@@ -68,17 +71,57 @@ class SaleNavigationTest {
         assertNotEquals(editor.visit.id, (stack.last() as Visit).id)
     }
 
-    @Test fun saleNeverUsesJournalKindOrFilterForEqualIds() {
+    @Test fun equalIdsUseTypedEditRoutesAndSeasonCycleModePriority() {
+        val season = Season(source.season, "Осень", LocalDate.EPOCH, null,
+            SeasonStatus.ACTIVE, null, Instant.EPOCH, Instant.EPOCH)
+        val cycle = ProductionCycle(source.cycle, season.id, source.crop, null, 1, null, Instant.EPOCH, Instant.EPOCH)
+        val position = ProductionCycleDetails(cycle, "Лук", null, season.name, season.status)
+        val cost = Expense(id, cycle.id, randomUUID(), ExpenseType.PRODUCTION, 100, LocalDate.EPOCH,
+            null, Instant.EPOCH, Instant.EPOCH)
+        val collection = Harvest(id, cycle.id, 1000, cost.date, null, Instant.EPOCH, Instant.EPOCH)
+        val sold = Sale(id, cycle.id, 1000, 100, cost.date, null, Instant.EPOCH, Instant.EPOCH)
+        val expenseRow = JournalRow.Cost(ExpenseDetails(cost, "Услуги", source.crop, "Лук", null, null,
+            season.id, season.name, season.status))
+        val harvestRow = JournalRow.Collection(HarvestDetails(collection, source.crop, "Лук", null, null,
+            season.id, season.name, season.status))
+        val saleRow = JournalRow.Sold(SaleRecord(SaleVersion(sold, 1), position))
         val saved = OperationOutcome.Saved(id, source.season, source.cycle, LocalDate.EPOCH, OperationOutcome.Kind.Expense)
         assertEquals(ExpenseRoute(ExpenseMode.EDIT, id.toString()), SaveNotice(nav.root, saved).route)
         assertEquals(HarvestRoute(HarvestMode.EDIT, id.toString()),
             SaveNotice(nav.root, saved.copy(kind = OperationOutcome.Kind.Harvest)).route)
         val sale = SaveNotice(nav.root, created.operation() as OperationOutcome.SaleSaved)
         assertEquals(edit, sale.route)
-        assertNull(sale.reason(source.season, JournalState(mode = JournalMode.EXPENSES), randomUUID()))
+        val expense = SaveNotice(nav.root, saved)
+        val harvest = SaveNotice(nav.root, saved.copy(kind = OperationOutcome.Kind.Harvest))
+        assertEquals(expense.route, expenseRow.editRoute())
+        assertEquals(harvest.route, harvestRow.editRoute())
+        assertEquals(edit, saleRow.editRoute())
+        val state = JournalState(season = season, mode = JournalMode.EXPENSES)
+        for ((notice, mode) in listOf(expense to JournalMode.EXPENSES, harvest to JournalMode.HARVEST,
+            sale to JournalMode.SALES)) {
+            for (current in JournalMode.entries) {
+                val expected = R.string.op_mode.takeUnless { current == JournalMode.ALL || current == mode }
+                assertEquals(expected, notice.reason(season.id, state.copy(mode = current)))
+            }
+            val hidden = state.copy(mode = if (notice === sale) JournalMode.HARVEST else JournalMode.SALES)
+            assertEquals(R.string.op_other_cycle, notice.reason(season.id, hidden, randomUUID()))
+            assertEquals(if (notice === sale) R.string.sale_saved_other else R.string.op_other_season,
+                notice.reason(randomUUID(), hidden, randomUUID()))
+        }
+        val conditions = ExpenseFilter(season.id, randomUUID(), randomUUID(), ExpenseType.SELLING,
+            from = LocalDate.EPOCH.plusDays(2))
+        assertNull(sale.reason(season.id, state.copy(mode = JournalMode.SALES, filter = conditions, query = "нет")))
+        assertEquals(R.string.op_mode, sale.reason(season.id, state.copy(filter = conditions)))
+        val history = JournalState(fixed = position, mode = JournalMode.EXPENSES)
+        assertEquals(R.string.op_mode, sale.reason(season.id, history, cycle.id))
+        assertEquals(R.string.op_other_cycle, sale.reason(season.id, history, randomUUID()))
+        assertNull(sale.reason(season.id, cycle = randomUUID()))
         assertEquals(R.string.sale_saved_other, sale.reason(randomUUID()))
         assertEquals("Осень", (sale.saved as OperationOutcome.SaleSaved).sale.seasonName)
-        assertNull(sale.searchReason("текст", JournalLabels("Р", "У", "П", "С"), null))
+        val labels = JournalLabels("Р", "У", "П", "С", "Продажа")
+        assertNull(sale.searchReason("текст", labels, null))
+        assertNull(expense.searchReason("текст", labels, saleRow))
+        assertNull(harvest.searchReason("текст", labels, saleRow))
     }
 
     @Test fun saleExitAndDeletionReturnToCardWithoutNotice() {
@@ -98,13 +141,15 @@ class SaleNavigationTest {
             SeasonStatus.ACTIVE, null, Instant.EPOCH, Instant.EPOCH)
         val summary = Overview(Read(listOf(season), false), Read(season.id, false), Read(emptyList(), false))
         val journal = JournalState(season = season, expenses = Read(ExpenseList(emptyList()), false),
-            harvests = Read(HarvestList(emptyList()), false))
+            harvests = Read(HarvestList(emptyList()), false),
+            sales = Read(Sales(emptyList(), SaleTotals.calculate(emptyList())), false))
         val menu = Panel(season.id, JournalMode.ALL)
         assertTrue(menu.valid(summary, journal))
         assertFalse(menu.localActions(summary, journal))
         assertFalse(menu.valid(summary.copy(selection = Read()), journal))
         assertFalse(menu.valid(summary.copy(positions = Read(loading = false, failed = true)), journal))
         assertFalse(menu.valid(summary, journal.copy(expenses = Read())))
+        assertFalse(menu.valid(summary, journal.copy(sales = Read())))
         assertFalse(menu.valid(summary, journal.copy(mode = JournalMode.HARVEST)))
         assertFalse(menu.valid(summary, journal.copy(season = season.copy(id = randomUUID()))))
     }
